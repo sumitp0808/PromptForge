@@ -8,12 +8,26 @@ export type CreateRun = {
   maxTargetCalls: number;
 };
 
-const runStatuses = ['queued', 'baseline_running', 'baseline_completed', 'failed'] as const;
+const runStatuses = [
+  'queued', 'baseline_running', 'baseline_completed', 'optimization_running', 'optimization_completed', 'failed',
+] as const;
 const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'run_budget_exhausted', 'aborted', 'evaluation_failed'] as const;
 
 export type RunStatus = (typeof runStatuses)[number];
 export type RunFailureCode = (typeof failureCodes)[number];
 export type BaselineSummary = { score: number; caseCount: number; usage: LlmUsage };
+
+type SplitScores = { optimization: number; heldOut: number };
+
+export type OptimizationSummary = {
+  selectedPrompt: string;
+  seed: string | number;
+  roundScores: number[];
+  baseline: SplitScores;
+  winner: SplitScores;
+  splitSizes: { optimization: number; heldOut: number };
+  heldOutDifference: number;
+};
 
 export type RunRecord = CreateRun & {
   id: string;
@@ -21,6 +35,7 @@ export type RunRecord = CreateRun & {
   createdAt: Date;
   updatedAt: Date;
   baselineSummary?: BaselineSummary;
+  optimizationSummary?: OptimizationSummary;
   failureCode?: RunFailureCode;
 };
 
@@ -35,6 +50,24 @@ const baselineSchema = new Schema<BaselineSummary>({
   },
 }, { _id: false, id: false });
 
+const splitScoresSchema = new Schema<SplitScores>({
+  optimization: { type: Number, min: 0, max: 1, required: true },
+  heldOut: { type: Number, min: 0, max: 1, required: true },
+}, { _id: false, id: false });
+
+const optimizationSchema = new Schema<OptimizationSummary>({
+  selectedPrompt: { type: String, required: true },
+  seed: { type: Schema.Types.Mixed, required: true },
+  roundScores: { type: [Number], required: true },
+  baseline: { type: splitScoresSchema, required: true },
+  winner: { type: splitScoresSchema, required: true },
+  splitSizes: {
+    optimization: { type: Number, min: 1, required: true },
+    heldOut: { type: Number, min: 1, required: true },
+  },
+  heldOutDifference: { type: Number, min: -1, max: 1, required: true },
+}, { _id: false, id: false });
+
 const runSchema = new Schema<StoredRun>({
   suiteId: { type: Schema.Types.ObjectId, ref: 'EvalSuiteSnapshot', required: true },
   baselinePrompt: { type: String, required: true },
@@ -42,6 +75,7 @@ const runSchema = new Schema<StoredRun>({
   maxTargetCalls: { type: Number, required: true },
   status: { type: String, enum: runStatuses, required: true },
   baselineSummary: baselineSchema,
+  optimizationSummary: optimizationSchema,
   failureCode: { type: String, enum: failureCodes },
 }, { timestamps: true, versionKey: false });
 
@@ -63,6 +97,18 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
     const { score, caseCount, usage } = doc.baselineSummary;
     record.baselineSummary = {
       score, caseCount, usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+    };
+  }
+  if (doc.optimizationSummary) {
+    const { selectedPrompt, seed, roundScores, baseline, winner, splitSizes, heldOutDifference } = doc.optimizationSummary;
+    record.optimizationSummary = {
+      selectedPrompt,
+      seed,
+      roundScores: [...roundScores],
+      baseline: { optimization: baseline.optimization, heldOut: baseline.heldOut },
+      winner: { optimization: winner.optimization, heldOut: winner.heldOut },
+      splitSizes: { optimization: splitSizes.optimization, heldOut: splitSizes.heldOut },
+      heldOutDifference,
     };
   }
   if (doc.failureCode) record.failureCode = doc.failureCode;
@@ -112,10 +158,22 @@ export class RunStore {
     return this.transition(id, 'baseline_running', { status: 'failed', failureCode });
   }
 
+  claimOptimization(id: string): Promise<RunRecord | undefined> {
+    return this.transition(id, 'queued', { status: 'optimization_running' });
+  }
+
+  completeOptimization(id: string, optimizationSummary: OptimizationSummary): Promise<RunRecord | undefined> {
+    return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary });
+  }
+
+  failOptimization(id: string, failureCode: RunFailureCode): Promise<RunRecord | undefined> {
+    return this.transition(id, 'optimization_running', { status: 'failed', failureCode });
+  }
+
   private async transition(
     id: string,
-    from: 'queued' | 'baseline_running',
-    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'failureCode'>,
+    from: 'queued' | 'baseline_running' | 'optimization_running',
+    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'failureCode'>,
   ): Promise<RunRecord | undefined> {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;
     const doc = await RunModel.findOneAndUpdate(
