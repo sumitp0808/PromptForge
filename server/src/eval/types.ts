@@ -9,6 +9,10 @@ export type EvalCase = { id: string; input: string } & (
 
 export type EvalSuite = { readonly cases: readonly EvalCase[] };
 
+export const optimizationPhases = ['baseline_scoring', 'meta_proposal', 'variant_scoring', 'held_out_comparison'] as const;
+
+export type OptimizationPhase = (typeof optimizationPhases)[number];
+
 export type EvalCaseResult = GradeResult & {
   id: string;
   output: string;

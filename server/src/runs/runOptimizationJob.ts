@@ -1,8 +1,9 @@
 import type { EvalSuiteStore } from '../eval/evalSuiteStore.js';
 import { runOptimization } from '../eval/runOptimization.js';
+import type { OptimizationPhase } from '../eval/types.js';
 import { AttemptBudget } from '../llm/attemptBudget.js';
 import { throwIfAborted } from '../llm/clock.js';
-import { isLlmError } from '../llm/errors.js';
+import { isLlmError, LlmErrorKind } from '../llm/errors.js';
 import type { LlmGateway } from '../llm/llmGateway.js';
 import type { CallOptions } from '../llm/types.js';
 import type { OptimizationSummary, RunFailureCode, RunRecord, RunStore } from './runStore.js';
@@ -28,6 +29,7 @@ export async function runOptimizationJob(
   if (!run) return { status: 'not_claimed' };
 
   let failureCode: RunFailureCode = 'evaluation_failed';
+  let phase: OptimizationPhase | undefined;
   let summary: OptimizationSummary;
   try {
     throwIfAborted(signal);
@@ -46,6 +48,7 @@ export async function runOptimizationJob(
     const targetAttemptBudget = new AttemptBudget(run.maxTargetCalls);
     const { prompt, rounds, baseline, winner, heldOutDifference } = await runOptimization(
       suite, run.baselinePrompt, seed, gateway, { ...opts, targetAttemptBudget }, maxRounds,
+      (currentPhase) => { phase = currentPhase; },
     );
     throwIfAborted(signal);
     summary = {
@@ -58,10 +61,11 @@ export async function runOptimizationJob(
       heldOutDifference,
     };
   } catch (error) {
-    if (isLlmError(error) && (error.kind === 'aborted' || error.kind === 'run_budget_exhausted')) {
-      failureCode = error.kind;
+    const errorKind = isLlmError(error) && LlmErrorKind.includes(error.kind) ? error.kind : 'unknown';
+    if (errorKind === 'aborted' || errorKind === 'run_budget_exhausted') {
+      failureCode = errorKind;
     }
-    const failed = await deps.failOptimization(run.id, failureCode);
+    const failed = await deps.failOptimization(run.id, failureCode, phase ? { phase, errorKind } : undefined);
     if (!failed) throw new Error('Could not persist optimization failure for the claimed run.');
     throw error;
   }

@@ -1,4 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
+import { optimizationPhases } from '../eval/types.js';
+import type { OptimizationPhase } from '../eval/types.js';
+import { LlmErrorKind } from '../llm/errors.js';
 import type { LlmUsage } from '../llm/types.js';
 
 export type CreateRun = {
@@ -16,6 +19,7 @@ const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'run_budget_exha
 export type RunStatus = (typeof runStatuses)[number];
 export type RunFailureCode = (typeof failureCodes)[number];
 export type BaselineSummary = { score: number; caseCount: number; usage: LlmUsage };
+export type OptimizationFailure = { phase: OptimizationPhase; errorKind: LlmErrorKind };
 
 type SplitScores = { optimization: number; heldOut: number };
 
@@ -36,6 +40,7 @@ export type RunRecord = CreateRun & {
   updatedAt: Date;
   baselineSummary?: BaselineSummary;
   optimizationSummary?: OptimizationSummary;
+  optimizationFailure?: OptimizationFailure;
   failureCode?: RunFailureCode;
 };
 
@@ -68,6 +73,11 @@ const optimizationSchema = new Schema<OptimizationSummary>({
   heldOutDifference: { type: Number, min: -1, max: 1, required: true },
 }, { _id: false, id: false });
 
+const optimizationFailureSchema = new Schema<OptimizationFailure>({
+  phase: { type: String, enum: optimizationPhases, required: true },
+  errorKind: { type: String, enum: LlmErrorKind, required: true },
+}, { _id: false, id: false });
+
 const runSchema = new Schema<StoredRun>({
   suiteId: { type: Schema.Types.ObjectId, ref: 'EvalSuiteSnapshot', required: true },
   baselinePrompt: { type: String, required: true },
@@ -76,6 +86,7 @@ const runSchema = new Schema<StoredRun>({
   status: { type: String, enum: runStatuses, required: true },
   baselineSummary: baselineSchema,
   optimizationSummary: optimizationSchema,
+  optimizationFailure: optimizationFailureSchema,
   failureCode: { type: String, enum: failureCodes },
 }, { timestamps: true, versionKey: false });
 
@@ -110,6 +121,10 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
       splitSizes: { optimization: splitSizes.optimization, heldOut: splitSizes.heldOut },
       heldOutDifference,
     };
+  }
+  if (doc.optimizationFailure) {
+    const { phase, errorKind } = doc.optimizationFailure;
+    record.optimizationFailure = { phase, errorKind };
   }
   if (doc.failureCode) record.failureCode = doc.failureCode;
   return record;
@@ -166,14 +181,17 @@ export class RunStore {
     return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary });
   }
 
-  failOptimization(id: string, failureCode: RunFailureCode): Promise<RunRecord | undefined> {
-    return this.transition(id, 'optimization_running', { status: 'failed', failureCode });
+  failOptimization(id: string, failureCode: RunFailureCode, failure?: OptimizationFailure): Promise<RunRecord | undefined> {
+    return this.transition(id, 'optimization_running', {
+      status: 'failed', failureCode,
+      ...(failure && { optimizationFailure: { phase: failure.phase, errorKind: failure.errorKind } }),
+    });
   }
 
   private async transition(
     id: string,
     from: 'queued' | 'baseline_running' | 'optimization_running',
-    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'failureCode'>,
+    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'optimizationFailure' | 'failureCode'>,
   ): Promise<RunRecord | undefined> {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;
     const doc = await RunModel.findOneAndUpdate(

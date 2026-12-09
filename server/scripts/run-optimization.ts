@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { parseConfig } from '../src/config/index.js';
 import type { Config } from '../src/config/index.js';
+import type { OptimizationPhase } from '../src/eval/types.js';
 import { connect, disconnect } from '../src/db/connection.js';
 import { EvalSuiteStore } from '../src/eval/evalSuiteStore.js';
 import { isLlmError, LlmErrorKind } from '../src/llm/errors.js';
@@ -20,8 +21,8 @@ export type OptimizationCliDependencies = {
   stderr: (line: string) => void;
 };
 
-function reportFailure(deps: OptimizationCliDependencies, code: string): number {
-  deps.stderr(JSON.stringify({ error: code }));
+function reportFailure(deps: OptimizationCliDependencies, code: string, phase?: OptimizationPhase): number {
+  deps.stderr(JSON.stringify({ error: code, phase }));
   return 1;
 }
 
@@ -44,6 +45,7 @@ export async function runOptimizationCli(args: readonly string[], deps: Optimiza
 
   let outcome: RunOptimizationJobOutcome | undefined;
   let failureCode: string | undefined;
+  let failurePhase: OptimizationPhase | undefined;
   let fallbackCode = 'invalid_config';
   try {
     const config = deps.loadConfig();
@@ -57,7 +59,11 @@ export async function runOptimizationCli(args: readonly string[], deps: Optimiza
       gateway,
       claimOptimization: (id) => runs.claimOptimization(id),
       completeOptimization: (id, summary) => runs.completeOptimization(id, summary),
-      failOptimization: (id, code) => runs.failOptimization(id, code),
+      failOptimization: async (id, code, failure) => {
+        const failed = await runs.failOptimization(id, code, failure);
+        failurePhase = failed?.optimizationFailure?.phase;
+        return failed;
+      },
       getSuiteById: (id) => suites.getById(id),
     }, seed, maxRounds);
     if (outcome.status === 'not_claimed') failureCode = 'not_claimed';
@@ -71,7 +77,7 @@ export async function runOptimizationCli(args: readonly string[], deps: Optimiza
     }
   }
 
-  if (failureCode) return reportFailure(deps, failureCode);
+  if (failureCode) return reportFailure(deps, failureCode, failurePhase);
   if (outcome?.status !== 'optimization_completed' || !outcome.run.optimizationSummary) {
     return reportFailure(deps, 'optimization_summary_missing');
   }

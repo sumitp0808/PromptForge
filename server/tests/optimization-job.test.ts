@@ -4,6 +4,7 @@ import type { EvalSuiteSnapshot } from '../src/eval/evalSuiteStore.js';
 import { splitEvalSuite } from '../src/eval/splitEvalSuite.js';
 import { AttemptBudget } from '../src/llm/attemptBudget.js';
 import { FakeClock } from '../src/llm/clock.js';
+import { LlmError } from '../src/llm/errors.js';
 import { createLlmGateway } from '../src/llm/llmGateway.js';
 import { MockProvider } from '../src/llm/mockProvider.js';
 import { pacificDay } from '../src/llm/pacificDay.js';
@@ -196,7 +197,7 @@ it('persists cancellation after a claim and leaves the vendor untouched when sti
   expect(await store.getById(runId)).toMatchObject({ status: 'failed', failureCode: 'aborted' });
 });
 
-it('propagates the original budget error during the held-out phase and persists only the failure code', async () => {
+it('propagates the original budget error and saves the held-out phase', async () => {
   const { startOptimization, gateway, provider, quotaStore, store, update } = setup(5);
   const bind = gateway.bindTargetModel.bind(gateway);
   let budgetError: unknown;
@@ -218,8 +219,41 @@ it('propagates the original budget error during the held-out phase and persists 
   expect(provider.calls.filter(({ model }) => model === savedModel)).toHaveLength(5);
   expect(await quotaStore.used(savedModel, pacificDay(wallNow()))).toBe(5);
   expect(update.mock.calls[1][1]).toMatchObject({ $set: { status: 'failed', failureCode: 'run_budget_exhausted' } });
-  expect(await store.getById(runId)).not.toHaveProperty('optimizationSummary');
+  const failed = await store.getById(runId);
+  expect(failed?.optimizationFailure).toEqual({ phase: 'held_out_comparison', errorKind: 'run_budget_exhausted' });
+  expect(failed).not.toHaveProperty('optimizationSummary');
 });
+
+it.each(['baseline_scoring', 'meta_proposal', 'variant_scoring', 'held_out_comparison'] as const)(
+  'records a timeout during %s without persisting the raw error', async (phase) => {
+    const { startOptimization, gateway, split, store, update } = setup();
+    const timeout = new LlmError('timeout', 'Private provider error', { cause: new Error('Private cause') });
+    if (phase === 'meta_proposal') {
+      vi.spyOn(gateway, 'generateMeta').mockRejectedValueOnce(timeout);
+    } else {
+      const bind = gateway.bindTargetModel.bind(gateway);
+      vi.spyOn(gateway, 'bindTargetModel').mockImplementation((model) => {
+        const target = bind(model);
+        return { async generateTarget(request, opts) {
+          const callPhase = request.prompt === split.heldOut.cases[0].input ? 'held_out_comparison'
+            : request.system === savedPrompt ? 'baseline_scoring' : 'variant_scoring';
+          if (callPhase === phase) throw timeout;
+          return target.generateTarget(request, opts);
+        } };
+      });
+    }
+
+    await expect(startOptimization()).rejects.toBe(timeout);
+    const diagnostic = { phase, errorKind: 'timeout' };
+    const [filter, action] = update.mock.calls[1];
+    expect(filter).toMatchObject({ status: 'optimization_running' });
+    expect(action).toMatchObject({ $set: {
+      status: 'failed', failureCode: 'evaluation_failed', optimizationFailure: diagnostic,
+    } });
+    expect(JSON.stringify(action)).not.toContain('Private');
+    expect(await store.getById(runId)).toMatchObject({ status: 'failed', optimizationFailure: diagnostic });
+  },
+);
 
 it('surfaces a completion write failure without attempting to overwrite the run', async () => {
   const { startOptimization, store, update } = setup();

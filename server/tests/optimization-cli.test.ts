@@ -1,10 +1,11 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { runOptimizationCli } from '../scripts/run-optimization.js';
 import type { OptimizationCliDependencies } from '../scripts/run-optimization.js';
 import { parseConfig } from '../src/config/index.js';
 import { LlmError } from '../src/llm/errors.js';
 import type { LlmGateway } from '../src/llm/llmGateway.js';
 import type { RunOptimizationJobOutcome } from '../src/runs/runOptimizationJob.js';
+import { RunStore } from '../src/runs/runStore.js';
 
 const runId = '507F1F77BCF86CD799439012';
 const seed = '  37  ';
@@ -44,6 +45,8 @@ function setup() {
   };
   return { deps, gateway };
 }
+
+afterEach(() => vi.restoreAllMocks());
 
 it.each([
   { args: [], code: 'invalid_run_id' },
@@ -140,6 +143,23 @@ it.each(['run_budget_exhausted', 'aborted', 'bad_request', 'auth'] as const)('pr
   await expect(runOptimizationCli(validArgs, deps)).resolves.toBe(1);
   expect(deps.stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ error: kind }));
   expect(deps.disconnect).toHaveBeenCalledOnce();
+  expect(deps.stdout).not.toHaveBeenCalled();
+});
+
+it('prints the phase saved for a timeout and keeps the raw error out of the output', async () => {
+  const { deps } = setup();
+  const failure = { phase: 'meta_proposal', errorKind: 'timeout' } as const;
+  const fail = vi.spyOn(RunStore.prototype, 'failOptimization').mockResolvedValue({
+    ...outcome.run, status: 'failed', failureCode: 'evaluation_failed', optimizationFailure: failure,
+  });
+  deps.runJob.mockImplementationOnce(async (id, stores) => {
+    await stores.failOptimization(id, 'evaluation_failed', failure);
+    throw new LlmError('timeout', secret);
+  });
+
+  await expect(runOptimizationCli(validArgs, deps)).resolves.toBe(1);
+  expect(fail).toHaveBeenCalledExactlyOnceWith(runId, 'evaluation_failed', failure);
+  expect(deps.stderr).toHaveBeenCalledExactlyOnceWith('{"error":"timeout","phase":"meta_proposal"}');
   expect(deps.stdout).not.toHaveBeenCalled();
 });
 
