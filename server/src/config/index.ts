@@ -1,0 +1,45 @@
+import { z } from 'zod';
+
+const envNumber = z.string().trim().min(1).pipe(z.coerce.number());
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: envNumber.pipe(z.number().int().min(1).max(65535)).default(4000),
+  MONGODB_URI: z.string().trim().min(1),
+  GEMINI_API_KEY: z.string().optional(),
+  TARGET_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  SWAP_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  META_MODELS: z.string()
+    .transform((value) => value.split(',').map((model) => model.trim()))
+    .pipe(z.array(z.string().min(1)))
+    .readonly()
+    .prefault('gemini-3.8-flash,gemini-3.6-flash'),
+  TARGET_RPM: envNumber.default(12),
+  META_RPM: envNumber.default(4),
+  TARGET_DAILY_GUARD: envNumber.default(450),
+  META_DAILY_GUARD: envNumber.default(18),
+  MAX_TARGET_CALLS_PER_RUN: envNumber.default(200),
+}).readonly();
+
+export type Config = z.infer<typeof envSchema>;
+
+export function parseConfig(env: NodeJS.ProcessEnv): Config {
+  return envSchema.parse(env);
+}
+
+export let config: Config | undefined;
+
+export function loadConfig(): Config {
+  if (config) return config;
+
+  try {
+    config = parseConfig(process.env);
+    return config;
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+
+    const variables = new Set(error.issues.map(({ path }) => path[0]));
+    console.error(`Invalid environment variables: ${[...variables].join(', ')}`);
+    process.exit(1);
+  }
+}
