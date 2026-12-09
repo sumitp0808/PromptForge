@@ -1,45 +1,74 @@
 import { randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
-import { loadConfig } from '../src/config/index.js';
+import { parseConfig } from '../src/config/index.js';
 import { connect, disconnect } from '../src/db/connection.js';
 import { MongoQuotaStore } from '../src/llm/mongoQuotaStore.js';
 import { pacificDay } from '../src/llm/pacificDay.js';
 
-dotenv.config({ quiet: true });
-const { MONGODB_URI } = loadConfig();
-
 const store = new MongoQuotaStore();
-const model = `quota-check-${randomUUID()}`;
+const models: string[] = [];
 const day = pacificDay(Date.now());
 const limit = 3;
 const exhaustedLimit = 5;
+let mongoUri: string | undefined;
+
+function redact(value: string): string {
+  const text = mongoUri ? value.replaceAll(mongoUri, '[redacted]') : value;
+  return text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\r\n]*/gi, '[redacted]');
+}
+
+function reportFailure(error: unknown): void {
+  const name = error instanceof Error ? error.name : 'Error';
+  const message = error instanceof Error ? error.message : 'Mongo quota check failed';
+  console.error(JSON.stringify({ name: redact(name), message: redact(message) }));
+  process.exitCode = 1;
+}
 
 try {
-  await connect(MONGODB_URI);
+  dotenv.config({ quiet: true });
   try {
-    // Start at zero so this checks concurrent increments independently of the initial upsert race.
-    await store.markExhausted(model, day, 0);
-    const attempts = Array.from({ length: 5 }, () => store.tryReserve(model, day, limit));
-    const reservations = await Promise.all(attempts).catch(async (error: unknown) => {
-      await Promise.allSettled(attempts);
-      throw error;
-    });
-    const allowed = reservations.filter((reservation) => reservation.allowed).length;
-    console.log(JSON.stringify({ allowed }));
-
-    await store.markExhausted(model, day, exhaustedLimit);
-    const used = await store.used(model, day);
-    console.log(JSON.stringify({ used }));
-    if (allowed !== limit || used !== exhaustedLimit) process.exitCode = 1;
-  } finally {
-    await store.deleteDay(model, day);
+    mongoUri = parseConfig(process.env).MONGODB_URI;
+  } catch {
+    throw new Error('Invalid configuration for Mongo quota check');
   }
-} catch {
-  process.exitCode = 1;
+  await connect(mongoUri);
+
+  for (let round = 1; round <= 10; round++) {
+    const model = `quota-check-${randomUUID()}`;
+    models.push(model);
+    const attempts = Array.from({ length: 5 }, () => store.tryReserve(model, day, limit));
+    try {
+      const reservations = await Promise.all(attempts);
+      const allowed = reservations.filter((reservation) => reservation.allowed).length;
+      console.log(JSON.stringify({ round, allowed }));
+      if (allowed !== limit) reportFailure(new Error(`Round ${round} allowed ${allowed}; expected ${limit}`));
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      await Promise.allSettled(attempts);
+    }
+  }
+
+  const lastModel = models.at(-1);
+  if (lastModel) {
+    await store.markExhausted(lastModel, day, exhaustedLimit);
+    const used = await store.used(lastModel, day);
+    console.log(JSON.stringify({ used }));
+    if (used !== exhaustedLimit) reportFailure(new Error(`Exhausted count was ${used}; expected ${exhaustedLimit}`));
+  }
+} catch (error) {
+  reportFailure(error);
 } finally {
   try {
-    await disconnect();
-  } catch {
-    process.exitCode = 1;
+    const deletions = await Promise.allSettled(models.map((model) => store.deleteDay(model, day)));
+    for (const deletion of deletions) {
+      if (deletion.status === 'rejected') reportFailure(deletion.reason);
+    }
+  } finally {
+    try {
+      await disconnect();
+    } catch (error) {
+      reportFailure(error);
+    }
   }
 }

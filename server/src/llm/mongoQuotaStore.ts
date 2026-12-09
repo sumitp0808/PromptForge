@@ -24,20 +24,29 @@ export class MongoQuotaStore implements QuotaStore {
 
     const collection = await this.writableCollection();
     const _id = quotaId(model, day);
-    try {
-      const updated = await collection.findOneAndUpdate(
-        { _id, count: { $lt: limit } },
-        { $inc: { count: 1 }, $setOnInsert: { model, day, expireAt: expiresAt() } },
-        { upsert: true, returnDocument: 'after' },
-      );
-      if (!updated) throw new Error('MongoDB returned no updated quota document');
-      return { allowed: true, used: updated.count };
-    } catch (error) {
-      if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000) throw error;
+    const increment = () => collection.findOneAndUpdate(
+      { _id, count: { $lt: limit } },
+      { $inc: { count: 1 } },
+      { returnDocument: 'after' },
+    );
+    const read = () => collection.findOne({ _id }, { projection: { count: 1 } });
 
-      const existing = await collection.findOne({ _id }, { projection: { count: 1 } });
-      return { allowed: false, used: existing?.count ?? 0 };
+    const updated = await increment();
+    if (updated) return { allowed: true, used: updated.count };
+
+    const existing = await read();
+    if (existing && existing.count >= limit) return { allowed: false, used: existing.count };
+    if (!existing) {
+      await collection.updateOne(
+        { _id },
+        { $setOnInsert: { model, day, count: 0, expireAt: expiresAt() } },
+        { upsert: true },
+      );
     }
+
+    const retried = await increment();
+    if (retried) return { allowed: true, used: retried.count };
+    return { allowed: false, used: (await read())?.count ?? 0 };
   }
 
   async used(model: string, day: string): Promise<number> {
