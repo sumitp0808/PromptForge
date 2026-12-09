@@ -12,7 +12,7 @@ export type ServerFailureCode =
 export type ServerLifecycleDependencies = {
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
-  listen: () => Promise<HttpListener>;
+  listen: (shutdown: AbortSignal) => Promise<HttpListener>;
   prepareWorker: () => StartWorker;
   logFailure: (code: ServerFailureCode) => void;
 };
@@ -62,7 +62,7 @@ export async function runServerLifecycle(
     await deps.connect();
     if (!signal.aborted) {
       startupFailure = 'http_listen_failed';
-      listener = await deps.listen();
+      listener = await deps.listen(signal);
       if (!signal.aborted) {
         const stopped = new Promise<void>((resolve) => {
           signal.addEventListener('abort', () => resolve(), { once: true });

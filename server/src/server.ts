@@ -17,9 +17,10 @@ const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN, OPTIMIZATION_
 
 const suites = new EvalSuiteStore();
 const runs = new RunStore();
-const app = createApp({
+const buildApp = (signal: AbortSignal) => createApp({
   checkDb: ping,
   createEvalSuite: (suite) => suites.create(suite),
+  runStatus: { getById: (id) => runs.getById(id), clock: realClock, shutdown: signal },
   runs: {
     getSuiteById: (id) => suites.getById(id),
     createRun: (input) => runs.create(input),
@@ -41,7 +42,8 @@ try {
   process.exitCode = await runServerLifecycle(OPTIMIZATION_WORKER_ENABLED, {
     connect: () => connect(MONGODB_URI),
     disconnect,
-    listen: () => new Promise((resolve, reject) => {
+    listen: (signal) => new Promise((resolve, reject) => {
+      const app = buildApp(signal);
       const server = app.listen(PORT, (error) => {
         if (error) {
           reject(error);

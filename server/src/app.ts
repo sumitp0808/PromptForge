@@ -3,15 +3,19 @@ import { createEvalSuiteRouter } from './eval/evalSuiteRoutes.js';
 import type { EvalSuiteStore } from './eval/evalSuiteStore.js';
 import { createRunRouter } from './runs/runRoutes.js';
 import type { RunRouteDependencies } from './runs/runRoutes.js';
+import { createRunStatusRouter } from './runs/runStatusRoutes.js';
+import type { RunStatusRouteDependencies } from './runs/runStatusRoutes.js';
 
 type AppOptions = {
   checkDb: () => Promise<boolean>;
   createEvalSuite?: EvalSuiteStore['create'];
   runs?: RunRouteDependencies;
+  runStatus?: RunStatusRouteDependencies;
 };
 
-export function createApp({ checkDb, createEvalSuite, runs }: AppOptions) {
+export function createApp({ checkDb, createEvalSuite, runs, runStatus }: AppOptions) {
   const app = express();
+  if (runStatus) app.use(createRunStatusRouter(runStatus));
   // These routers handle their own JSON parse failures.
   if (createEvalSuite) app.use(createEvalSuiteRouter(createEvalSuite));
   if (runs) app.use(createRunRouter(runs));
