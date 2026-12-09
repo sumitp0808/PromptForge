@@ -1,0 +1,83 @@
+import type { Config } from '../config/index.js';
+import { CachedProvider } from './cachedProvider.js';
+import { throwIfAborted } from './clock.js';
+import type { Clock } from './clock.js';
+import { isLlmError, LlmError } from './errors.js';
+import { GeminiProvider } from './geminiProvider.js';
+import { MongoQuotaStore } from './mongoQuotaStore.js';
+import { MongoResponseCacheStore } from './mongoResponseCacheStore.js';
+import { QuotaGuardedProvider } from './quotaGuardedProvider.js';
+import { dailyLimitsFromConfig, QuotaLedger } from './quotaLedger.js';
+import type { QuotaStore } from './quotaStore.js';
+import { ResilientProvider } from './resilientProvider.js';
+import type { ResponseCacheStore } from './responseCacheStore.js';
+import type { CallOptions, LlmProvider, LlmRequest, LlmResponse } from './types.js';
+
+export type LlmGatewayConfig = Pick<Config,
+  'GEMINI_API_KEY' | 'TARGET_MODEL' | 'SWAP_MODEL' | 'META_MODELS' |
+  'TARGET_RPM' | 'META_RPM' | 'TARGET_DAILY_GUARD' | 'META_DAILY_GUARD'>;
+
+export type LlmGatewayOptions = {
+  provider?: LlmProvider;
+  quotaStore?: QuotaStore;
+  cacheStore?: ResponseCacheStore;
+  clock?: Clock;
+  wallNow?: () => number;
+  random?: () => number;
+};
+
+type GatewayRequest = Omit<LlmRequest, 'model'>;
+
+export interface LlmGateway {
+  generateTarget(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
+  generateSwap(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
+  generateMeta(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
+}
+
+function defaultProvider(apiKey: string | undefined): LlmProvider {
+  if (!apiKey?.trim()) throw new LlmError('auth', 'Gemini API key is missing');
+  return new GeminiProvider({ apiKey });
+}
+
+export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOptions = {}): LlmGateway {
+  const provider = options.provider ?? defaultProvider(config.GEMINI_API_KEY);
+  const { TARGET_MODEL: target, SWAP_MODEL: swap, TARGET_RPM: targetRpm, META_RPM: metaRpm } = config;
+  const rpm = new Map([[target, targetRpm], [swap, targetRpm]]);
+  for (const model of config.META_MODELS) {
+    rpm.set(model, Math.min(rpm.get(model) ?? metaRpm, metaRpm));
+  }
+
+  const ledger = new QuotaLedger(options.quotaStore ?? new MongoQuotaStore(), dailyLimitsFromConfig(config),
+    options.wallNow);
+  const resilient = new ResilientProvider(new QuotaGuardedProvider(provider, ledger), {
+    rpmByModel: Object.fromEntries(rpm),
+    clock: options.clock,
+    random: options.random,
+  });
+  const chain = new CachedProvider(resilient,
+    options.cacheStore ?? new MongoResponseCacheStore({ wallNow: options.wallNow }));
+
+  const fallbackModels = [...new Set([...config.META_MODELS, target])];
+  const lastMetaModel = fallbackModels.pop() ?? target;
+
+  async function generate(model: string, request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse> {
+    throwIfAborted(opts?.signal);
+    return chain.generate({ ...request, model }, opts);
+  }
+
+  return {
+    generateTarget: (request, opts) => generate(target, request, opts),
+    generateSwap: (request, opts) => generate(swap, request, opts),
+    async generateMeta(request, opts) {
+      for (const model of fallbackModels) {
+        try {
+          return await generate(model, request, opts);
+        } catch (error) {
+          if (!isLlmError(error) || error.kind !== 'daily_quota_exhausted') throw error;
+        }
+      }
+
+      return generate(lastMetaModel, request, opts);
+    },
+  };
+}
