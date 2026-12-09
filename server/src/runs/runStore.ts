@@ -1,4 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
+import type { LlmUsage } from '../llm/types.js';
 
 export type CreateRun = {
   suiteId: string;
@@ -7,27 +8,47 @@ export type CreateRun = {
   maxTargetCalls: number;
 };
 
+const runStatuses = ['queued', 'baseline_running', 'baseline_completed', 'failed'] as const;
+const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'aborted', 'evaluation_failed'] as const;
+
+export type RunStatus = (typeof runStatuses)[number];
+export type RunFailureCode = (typeof failureCodes)[number];
+export type BaselineSummary = { score: number; caseCount: number; usage: LlmUsage };
+
 export type RunRecord = CreateRun & {
   id: string;
-  status: 'queued';
+  status: RunStatus;
   createdAt: Date;
   updatedAt: Date;
+  baselineSummary?: BaselineSummary;
+  failureCode?: RunFailureCode;
 };
 
 type StoredRun = Omit<RunRecord, 'id' | 'suiteId'> & { suiteId: mongoose.Types.ObjectId };
+
+const baselineSchema = new Schema<BaselineSummary>({
+  score: { type: Number, required: true, min: 0, max: 1 },
+  caseCount: { type: Number, required: true, min: 1 },
+  usage: {
+    inputTokens: { type: Number, required: true },
+    outputTokens: { type: Number, required: true },
+  },
+}, { _id: false, id: false });
 
 const runSchema = new Schema<StoredRun>({
   suiteId: { type: Schema.Types.ObjectId, ref: 'EvalSuiteSnapshot', required: true },
   baselinePrompt: { type: String, required: true },
   targetModel: { type: String, required: true },
   maxTargetCalls: { type: Number, required: true },
-  status: { type: String, enum: ['queued'], required: true },
+  status: { type: String, enum: runStatuses, required: true },
+  baselineSummary: baselineSchema,
+  failureCode: { type: String, enum: failureCodes },
 }, { timestamps: true, versionKey: false });
 
 const RunModel = mongoose.model('EvalRun', runSchema);
 
 function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord {
-  return {
+  const record: RunRecord = {
     id: doc._id.toHexString(),
     suiteId: doc.suiteId.toHexString(),
     baselinePrompt: doc.baselinePrompt,
@@ -37,6 +58,15 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
+
+  if (doc.baselineSummary) {
+    const { score, caseCount, usage } = doc.baselineSummary;
+    record.baselineSummary = {
+      score, caseCount, usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
+    };
+  }
+  if (doc.failureCode) record.failureCode = doc.failureCode;
+  return record;
 }
 
 export class RunStore {
@@ -67,6 +97,32 @@ export class RunStore {
   async getById(id: string): Promise<RunRecord | undefined> {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;
     const doc = await RunModel.findById(id).lean().exec();
+    return doc ? toRecord(doc) : undefined;
+  }
+
+  claimBaseline(id: string): Promise<RunRecord | undefined> {
+    return this.transition(id, 'queued', { status: 'baseline_running' });
+  }
+
+  completeBaseline(id: string, baselineSummary: BaselineSummary): Promise<RunRecord | undefined> {
+    return this.transition(id, 'baseline_running', { status: 'baseline_completed', baselineSummary });
+  }
+
+  failBaseline(id: string, failureCode: RunFailureCode): Promise<RunRecord | undefined> {
+    return this.transition(id, 'baseline_running', { status: 'failed', failureCode });
+  }
+
+  private async transition(
+    id: string,
+    from: 'queued' | 'baseline_running',
+    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'failureCode'>,
+  ): Promise<RunRecord | undefined> {
+    if (!mongoose.isObjectIdOrHexString(id)) return undefined;
+    const doc = await RunModel.findOneAndUpdate(
+      { _id: id, status: from },
+      { $set: changes },
+      { returnDocument: 'after', runValidators: true },
+    ).lean().exec();
     return doc ? toRecord(doc) : undefined;
   }
 }
