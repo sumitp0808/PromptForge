@@ -3,6 +3,7 @@ import { optimizationPhases } from '../eval/types.js';
 import type { OptimizationPhase } from '../eval/types.js';
 import { LlmErrorKind } from '../llm/errors.js';
 import type { LlmUsage } from '../llm/types.js';
+import type { QueuedOptimizationJob } from './optimizationWorker.js';
 
 export type CreateRun = {
   suiteId: string;
@@ -33,6 +34,8 @@ export type OptimizationSummary = {
   heldOutDifference: number;
 };
 
+export type OptimizationQueueEntry = Pick<QueuedOptimizationJob, 'seed' | 'maxRounds'> & { enqueuedAt: Date };
+
 export type RunRecord = CreateRun & {
   id: string;
   status: RunStatus;
@@ -41,6 +44,7 @@ export type RunRecord = CreateRun & {
   baselineSummary?: BaselineSummary;
   optimizationSummary?: OptimizationSummary;
   optimizationFailure?: OptimizationFailure;
+  optimizationQueue?: OptimizationQueueEntry;
   failureCode?: RunFailureCode;
 };
 
@@ -78,6 +82,16 @@ const optimizationFailureSchema = new Schema<OptimizationFailure>({
   errorKind: { type: String, enum: LlmErrorKind, required: true },
 }, { _id: false, id: false });
 
+function isValidSeed(seed: unknown): boolean {
+  return typeof seed === 'string' ? seed.trim().length > 0 : typeof seed === 'number' && Number.isFinite(seed);
+}
+
+const optimizationQueueSchema = new Schema<OptimizationQueueEntry>({
+  seed: { type: Schema.Types.Mixed, required: true, validate: isValidSeed },
+  maxRounds: { type: Number, required: true, min: 0, max: 4, validate: Number.isInteger },
+  enqueuedAt: { type: Date, required: true },
+}, { _id: false, id: false });
+
 const runSchema = new Schema<StoredRun>({
   suiteId: { type: Schema.Types.ObjectId, ref: 'EvalSuiteSnapshot', required: true },
   baselinePrompt: { type: String, required: true },
@@ -87,8 +101,11 @@ const runSchema = new Schema<StoredRun>({
   baselineSummary: baselineSchema,
   optimizationSummary: optimizationSchema,
   optimizationFailure: optimizationFailureSchema,
+  optimizationQueue: optimizationQueueSchema,
   failureCode: { type: String, enum: failureCodes },
 }, { timestamps: true, versionKey: false });
+
+runSchema.index({ status: 1, 'optimizationQueue.enqueuedAt': 1, _id: 1 });
 
 const RunModel = mongoose.model('EvalRun', runSchema);
 
@@ -126,6 +143,10 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
     const { phase, errorKind } = doc.optimizationFailure;
     record.optimizationFailure = { phase, errorKind };
   }
+  if (doc.optimizationQueue) {
+    const { seed, maxRounds, enqueuedAt } = doc.optimizationQueue;
+    record.optimizationQueue = { seed, maxRounds, enqueuedAt };
+  }
   if (doc.failureCode) record.failureCode = doc.failureCode;
   return record;
 }
@@ -159,6 +180,32 @@ export class RunStore {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;
     const doc = await RunModel.findById(id).lean().exec();
     return doc ? toRecord(doc) : undefined;
+  }
+
+  async enqueueOptimization(id: string, seed: QueuedOptimizationJob['seed'], maxRounds: number): Promise<RunRecord | undefined> {
+    if (!isValidSeed(seed)) throw new Error('The optimization seed must be a nonblank string or a finite number.');
+    if (!Number.isInteger(maxRounds) || maxRounds < 0 || maxRounds > 4) {
+      throw new RangeError('maxRounds must be an integer from 0 to 4.');
+    }
+    if (!mongoose.isObjectIdOrHexString(id)) return undefined;
+
+    const doc = await RunModel.findOneAndUpdate(
+      { _id: id, status: 'queued', optimizationQueue: { $exists: false } },
+      { $set: { optimizationQueue: { seed, maxRounds, enqueuedAt: new Date() } } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean().exec();
+    return doc ? toRecord(doc) : undefined;
+  }
+
+  async findNextOptimizationJob(): Promise<QueuedOptimizationJob | undefined> {
+    const doc = await RunModel.findOne(
+      { status: 'queued', 'optimizationQueue.enqueuedAt': { $exists: true } },
+      { _id: 1, optimizationQueue: 1 },
+    ).sort({ 'optimizationQueue.enqueuedAt': 1, _id: 1 }).lean().exec();
+    if (!doc?.optimizationQueue) return undefined;
+
+    const { seed, maxRounds } = doc.optimizationQueue;
+    return { runId: doc._id.toHexString(), seed, maxRounds };
   }
 
   claimBaseline(id: string): Promise<RunRecord | undefined> {
