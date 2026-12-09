@@ -22,6 +22,7 @@ const suites = new EvalSuiteStore();
 const runs = new RunStore();
 const app = createApp({
   checkDb: ping,
+  createEvalSuite: (suite) => suites.create(suite),
   runs: {
     getSuiteById: (id) => suites.getById(id),
     createRun: (input) => runs.create(input),
