@@ -26,6 +26,10 @@ const app = createApp({
   runs: {
     getSuiteById: (id) => suites.getById(id),
     createRun: (input) => runs.create(input),
+    optimization: {
+      enqueueOptimization: (id, seed, maxRounds) => runs.enqueueOptimization(id, seed, maxRounds),
+      getById: (id) => runs.getById(id),
+    },
     targetModel: TARGET_MODEL,
     maxTargetCallsPerRun: MAX_TARGET_CALLS_PER_RUN,
   },
