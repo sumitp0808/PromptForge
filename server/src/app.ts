@@ -1,7 +1,13 @@
 import express from 'express';
+import { createRunRouter } from './runs/runRoutes.js';
+import type { RunRouteDependencies } from './runs/runRoutes.js';
 
-export function createApp({ checkDb }: { checkDb: () => Promise<boolean> }) {
+type AppOptions = { checkDb: () => Promise<boolean>; runs?: RunRouteDependencies };
+
+export function createApp({ checkDb, runs }: AppOptions) {
   const app = express();
+  // The run router handles its own JSON parse failures.
+  if (runs) app.use(createRunRouter(runs));
   app.use(express.json());
 
   app.get('/health', async (_request, response) => {

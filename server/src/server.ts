@@ -2,10 +2,12 @@ import dotenv from 'dotenv';
 import { createApp } from './app.js';
 import { loadConfig } from './config/index.js';
 import { connect, disconnect, ping } from './db/connection.js';
+import { EvalSuiteStore } from './eval/evalSuiteStore.js';
 import { logger } from './logger.js';
+import { RunStore } from './runs/runStore.js';
 
 dotenv.config({ quiet: true });
-const { MONGODB_URI, PORT } = loadConfig();
+const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN } = loadConfig();
 
 try {
   await connect(MONGODB_URI);
@@ -16,7 +18,17 @@ try {
   process.exit(1);
 }
 
-const app = createApp({ checkDb: ping });
+const suites = new EvalSuiteStore();
+const runs = new RunStore();
+const app = createApp({
+  checkDb: ping,
+  runs: {
+    getSuiteById: (id) => suites.getById(id),
+    createRun: (input) => runs.create(input),
+    targetModel: TARGET_MODEL,
+    maxTargetCallsPerRun: MAX_TARGET_CALLS_PER_RUN,
+  },
+});
 const server = app.listen(PORT, (error) => {
   if (error) {
     logger.error({ err: error, port: PORT }, 'HTTP server failed to listen');
