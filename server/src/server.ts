@@ -3,20 +3,17 @@ import { createApp } from './app.js';
 import { loadConfig } from './config/index.js';
 import { connect, disconnect, ping } from './db/connection.js';
 import { EvalSuiteStore } from './eval/evalSuiteStore.js';
+import { realClock } from './llm/clock.js';
+import { createLlmGateway } from './llm/llmGateway.js';
 import { logger } from './logger.js';
+import { runOptimizationWorker } from './runs/optimizationWorker.js';
+import { runOptimizationJob } from './runs/runOptimizationJob.js';
 import { RunStore } from './runs/runStore.js';
+import { runServerLifecycle } from './serverLifecycle.js';
 
 dotenv.config({ quiet: true });
-const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN } = loadConfig();
-
-try {
-  await connect(MONGODB_URI);
-} catch (error) {
-  // Driver error messages can include connection details.
-  const errorType = error instanceof Error ? error.name : 'UnknownError';
-  logger.error({ errorType }, 'MongoDB connection failed');
-  process.exit(1);
-}
+const config = loadConfig();
+const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN, OPTIMIZATION_WORKER_ENABLED } = config;
 
 const suites = new EvalSuiteStore();
 const runs = new RunStore();
@@ -34,26 +31,49 @@ const app = createApp({
     maxTargetCallsPerRun: MAX_TARGET_CALLS_PER_RUN,
   },
 });
-const server = app.listen(PORT, (error) => {
-  if (error) {
-    logger.error({ err: error, port: PORT }, 'HTTP server failed to listen');
-    void disconnect().finally(() => process.exit(1));
-    return;
-  }
 
-  logger.info({ port: PORT }, 'HTTP server listening');
-});
+const shutdown = new AbortController();
+const stop = () => shutdown.abort();
+process.on('SIGINT', stop);
+process.on('SIGTERM', stop);
 
-let shuttingDown = false;
-
-function shutdown() {
-  if (shuttingDown) return;
-  shuttingDown = true;
-
-  server.close(() => {
-    void disconnect().finally(() => process.exit(0));
-  });
+try {
+  process.exitCode = await runServerLifecycle(OPTIMIZATION_WORKER_ENABLED, {
+    connect: () => connect(MONGODB_URI),
+    disconnect,
+    listen: () => new Promise((resolve, reject) => {
+      const server = app.listen(PORT, (error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        logger.info({ port: PORT }, 'HTTP server listening');
+        resolve({
+          close: () => new Promise<void>((closed, failed) => {
+            server.close((closeError) => closeError ? failed(closeError) : closed());
+          }),
+        });
+      });
+    }),
+    prepareWorker: () => {
+      const gateway = createLlmGateway(config);
+      const jobDeps = {
+        gateway,
+        claimOptimization: (id: string) => runs.claimOptimization(id),
+        completeOptimization: runs.completeOptimization.bind(runs),
+        failOptimization: runs.failOptimization.bind(runs),
+        getSuiteById: (id: string) => suites.getById(id),
+      };
+      return (signal) => runOptimizationWorker({
+        findNextJob: () => runs.findNextOptimizationJob(),
+        execute: (id, seed, maxRounds) => runOptimizationJob(id, jobDeps, seed, maxRounds),
+        clock: realClock,
+        pollIntervalMs: 1000,
+      }, signal);
+    },
+    logFailure: (code) => logger.error({ code }, 'Server lifecycle failure'),
+  }, shutdown.signal);
+} finally {
+  process.off('SIGINT', stop);
+  process.off('SIGTERM', stop);
 }
-
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);

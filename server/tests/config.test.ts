@@ -10,6 +10,7 @@ it('parses a valid environment and applies frozen defaults', () => {
     NODE_ENV: 'development',
     PORT: 4000,
     MONGODB_URI: mongoUri,
+    OPTIMIZATION_WORKER_ENABLED: false,
     TARGET_MODEL: 'gemini-3.5-flash-lite',
     SWAP_MODEL: 'gemini-3.1-flash-lite',
     META_MODELS: ['gemini-3.8-flash', 'gemini-3.6-flash'],
@@ -34,4 +35,35 @@ it('splits comma-separated META_MODELS', () => {
 
 it('rejects a non-numeric PORT', () => {
   expect(() => parseConfig({ MONGODB_URI: mongoUri, PORT: 'abc' })).toThrow(/PORT/);
+});
+
+it('accepts false without a Gemini key and parses true when gateway config is valid', () => {
+  expect(parseConfig({ MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: 'false' }).OPTIMIZATION_WORKER_ENABLED)
+    .toBe(false);
+  expect(parseConfig({
+    MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: 'true', GEMINI_API_KEY: 'fake-key', META_DAILY_GUARD: '0',
+  }).OPTIMIZATION_WORKER_ENABLED).toBe(true);
+});
+
+it.each(['', 'yes', '1', 'TRUE'])('rejects a worker flag of %j', (value) => {
+  expect(() => parseConfig({ MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: value }))
+    .toThrow(/OPTIMIZATION_WORKER_ENABLED/);
+});
+
+it.each([
+  { key: 'GEMINI_API_KEY', value: '   ' },
+  { key: 'TARGET_MODEL', value: '' },
+  { key: 'SWAP_MODEL', value: ' ' },
+  { key: 'TARGET_RPM', value: '0' },
+  { key: 'META_RPM', value: '-1' },
+  { key: 'TARGET_DAILY_GUARD', value: '0.5' },
+  { key: 'META_DAILY_GUARD', value: '-1' },
+])('rejects invalid gateway config ($key) when the worker is enabled', ({ key, value }) => {
+  expect(() => parseConfig({
+    MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: 'true', GEMINI_API_KEY: 'fake-key', [key]: value,
+  })).toThrow(new RegExp(key));
+});
+
+it('rejects a missing Gemini key when the worker is enabled', () => {
+  expect(() => parseConfig({ MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: 'true' })).toThrow(/GEMINI_API_KEY/);
 });

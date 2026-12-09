@@ -7,6 +7,7 @@ const envSchema = z.object({
   PORT: envNumber.pipe(z.number().int().min(1).max(65535)).default(4000),
   MONGODB_URI: z.string().trim().min(1),
   GEMINI_API_KEY: z.string().optional(),
+  OPTIMIZATION_WORKER_ENABLED: z.enum(['true', 'false']).transform((value) => value === 'true').default(false),
   TARGET_MODEL: z.string().default('gemini-3.5-flash-lite'),
   SWAP_MODEL: z.string().default('gemini-3.1-flash-lite'),
   META_MODELS: z.string()
@@ -19,6 +20,22 @@ const envSchema = z.object({
   TARGET_DAILY_GUARD: envNumber.default(450),
   META_DAILY_GUARD: envNumber.default(18),
   MAX_TARGET_CALLS_PER_RUN: envNumber.default(200),
+}).superRefine((config, ctx) => {
+  if (!config.OPTIMIZATION_WORKER_ENABLED) return;
+
+  for (const key of ['GEMINI_API_KEY', 'TARGET_MODEL', 'SWAP_MODEL'] as const) {
+    if (!config[key]?.trim()) ctx.addIssue({ code: 'custom', path: [key], message: 'Must be nonblank' });
+  }
+  for (const key of ['TARGET_RPM', 'META_RPM'] as const) {
+    if (config[key] <= 0 || !Number.isFinite(60_000 / config[key])) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Must define a positive rate' });
+    }
+  }
+  for (const key of ['TARGET_DAILY_GUARD', 'META_DAILY_GUARD'] as const) {
+    if (!Number.isSafeInteger(config[key]) || config[key] < 0) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Must be a nonnegative safe integer' });
+    }
+  }
 }).readonly();
 
 export type Config = z.infer<typeof envSchema>;
