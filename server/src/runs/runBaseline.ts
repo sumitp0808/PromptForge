@@ -1,5 +1,6 @@
 import type { EvalSuiteStore } from '../eval/evalSuiteStore.js';
 import { runEval } from '../eval/runEval.js';
+import { AttemptBudget } from '../llm/attemptBudget.js';
 import { throwIfAborted } from '../llm/clock.js';
 import { isLlmError } from '../llm/errors.js';
 import type { LlmGateway } from '../llm/llmGateway.js';
@@ -39,11 +40,14 @@ export async function runBaseline(
     }
 
     const gateway = deps.createGateway(run.targetModel);
-    const result = await runEval(gateway, suite, run.baselinePrompt, opts);
+    const targetAttemptBudget = new AttemptBudget(run.maxTargetCalls);
+    const result = await runEval(gateway, suite, run.baselinePrompt, { ...opts, targetAttemptBudget });
     throwIfAborted(signal);
     summary = { score: result.score, caseCount: result.cases.length, usage: result.usage };
   } catch (error) {
-    if (isLlmError(error) && error.kind === 'aborted') failureCode = 'aborted';
+    if (isLlmError(error) && (error.kind === 'aborted' || error.kind === 'run_budget_exhausted')) {
+      failureCode = error.kind;
+    }
     const failed = await deps.failBaseline(run.id, failureCode);
     if (!failed) throw new Error('Could not persist baseline failure for the claimed run.');
     throw error;

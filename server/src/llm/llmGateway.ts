@@ -34,6 +34,12 @@ export interface LlmGateway {
   generateMeta(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
 }
 
+function withoutTargetBudget(opts?: CallOptions): CallOptions | undefined {
+  if (!opts?.targetAttemptBudget) return opts;
+  const { targetAttemptBudget: _budget, ...otherOptions } = opts;
+  return otherOptions;
+}
+
 function defaultProvider(apiKey: string | undefined): LlmProvider {
   if (!apiKey?.trim()) throw new LlmError('auth', 'Gemini API key is missing');
   return new GeminiProvider({ apiKey });
@@ -67,17 +73,18 @@ export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOp
 
   return {
     generateTarget: (request, opts) => generate(target, request, opts),
-    generateSwap: (request, opts) => generate(swap, request, opts),
+    generateSwap: (request, opts) => generate(swap, request, withoutTargetBudget(opts)),
     async generateMeta(request, opts) {
+      const metaOptions = withoutTargetBudget(opts);
       for (const model of fallbackModels) {
         try {
-          return await generate(model, request, opts);
+          return await generate(model, request, metaOptions);
         } catch (error) {
           if (!isLlmError(error) || error.kind !== 'daily_quota_exhausted') throw error;
         }
       }
 
-      return generate(lastMetaModel, request, opts);
+      return generate(lastMetaModel, request, metaOptions);
     },
   };
 }

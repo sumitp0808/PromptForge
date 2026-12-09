@@ -4,6 +4,7 @@ import { isLlmError, LlmError, LlmErrorKind } from '../src/llm/errors.js';
 const retryable: Record<LlmErrorKind, boolean> = {
   rate_limited: true,
   daily_quota_exhausted: false,
+  run_budget_exhausted: false,
   timeout: true,
   server_error: true,
   bad_request: false,

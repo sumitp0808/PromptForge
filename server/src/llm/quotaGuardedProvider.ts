@@ -13,12 +13,20 @@ export class QuotaGuardedProvider implements LlmProvider {
   async generate(req: LlmRequest, opts?: CallOptions): Promise<LlmResponse> {
     const signal = opts?.signal;
     throwIfAborted(signal);
-    const { allowed, used, limit, day } = await this.ledger.reserve(req.model);
-
-    if (!allowed) {
-      throw new LlmError('daily_quota_exhausted', `Daily quota exhausted for "${req.model}" (${used}/${limit} used)`);
+    const release = opts?.targetAttemptBudget?.reserve();
+    let day: string;
+    try {
+      const reservation = await this.ledger.reserve(req.model);
+      if (!reservation.allowed) {
+        const { used, limit } = reservation;
+        throw new LlmError('daily_quota_exhausted', `Daily quota exhausted for "${req.model}" (${used}/${limit} used)`);
+      }
+      throwIfAborted(signal);
+      day = reservation.day;
+    } catch (error) {
+      release?.();
+      throw error;
     }
-    throwIfAborted(signal);
 
     try {
       return await this.inner.generate(req, opts);

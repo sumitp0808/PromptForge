@@ -1,3 +1,5 @@
+import type { AttemptBudget } from './attemptBudget.js';
+
 export type LlmRequest = {
   model: string;
   prompt: string;
@@ -19,7 +21,10 @@ export type LlmResponse = {
   usage: LlmUsage;
 };
 
-export type CallOptions = { signal?: AbortSignal };
+export type CallOptions = {
+  signal?: AbortSignal;
+  targetAttemptBudget?: AttemptBudget;
+};
 
 export interface LlmProvider {
   readonly name: string;

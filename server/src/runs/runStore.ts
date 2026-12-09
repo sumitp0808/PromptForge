@@ -9,7 +9,7 @@ export type CreateRun = {
 };
 
 const runStatuses = ['queued', 'baseline_running', 'baseline_completed', 'failed'] as const;
-const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'aborted', 'evaluation_failed'] as const;
+const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'run_budget_exhausted', 'aborted', 'evaluation_failed'] as const;
 
 export type RunStatus = (typeof runStatuses)[number];
 export type RunFailureCode = (typeof failureCodes)[number];

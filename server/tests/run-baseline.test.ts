@@ -1,8 +1,15 @@
 import mongoose from 'mongoose';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { EvalSuiteSnapshot } from '../src/eval/evalSuiteStore.js';
+import { AttemptBudget } from '../src/llm/attemptBudget.js';
+import { FakeClock } from '../src/llm/clock.js';
 import { LlmError } from '../src/llm/errors.js';
+import { createLlmGateway } from '../src/llm/llmGateway.js';
 import type { LlmGateway } from '../src/llm/llmGateway.js';
+import { MockProvider, scriptedResponses } from '../src/llm/mockProvider.js';
+import { pacificDay } from '../src/llm/pacificDay.js';
+import { InMemoryQuotaStore } from '../src/llm/quotaStore.js';
+import { InMemoryResponseCacheStore } from '../src/llm/responseCacheStore.js';
 import { runBaseline } from '../src/runs/runBaseline.js';
 import { RunStore } from '../src/runs/runStore.js';
 
@@ -46,7 +53,7 @@ function setup(maxTargetCalls = 2) {
   const generateTarget = vi.fn<LlmGateway['generateTarget']>()
     .mockResolvedValueOnce({ text: 'correct', model: targetModel, usage: { inputTokens: 7, outputTokens: 2 } })
     .mockResolvedValueOnce({ text: '{"a":1}', model: targetModel, usage: { inputTokens: 11, outputTokens: 3 } });
-  const createGateway = vi.fn((_model: string) => ({ generateTarget }));
+  const createGateway = vi.fn<(model: string) => Pick<LlmGateway, 'generateTarget'>>(() => ({ generateTarget }));
   const deps = {
     claimBaseline: store.claimBaseline.bind(store),
     completeBaseline: store.completeBaseline.bind(store),
@@ -71,11 +78,14 @@ it('uses the saved suite, target and prompt and atomically persists the baseline
   expect(getSuiteById).toHaveBeenCalledExactlyOnceWith(suiteId);
   expect(update.mock.invocationCallOrder[0]).toBeLessThan(getSuiteById.mock.invocationCallOrder[0]);
   expect(createGateway).toHaveBeenCalledExactlyOnceWith(targetModel);
-  expect(generateTarget.mock.calls).toEqual([
-    [{ prompt: 'First case input', system: savedPrompt }, opts],
-    [{ prompt: 'Second case input', system: savedPrompt, responseFormat: 'json' }, opts],
+  expect(generateTarget.mock.calls.map(([request]) => request)).toEqual([
+    { prompt: 'First case input', system: savedPrompt },
+    { prompt: 'Second case input', system: savedPrompt, responseFormat: 'json' },
   ]);
-  expect(generateTarget.mock.calls.every(([, options]) => options === opts)).toBe(true);
+  const firstOptions = generateTarget.mock.calls[0][1];
+  expect(firstOptions?.signal).toBe(opts.signal);
+  expect(firstOptions?.targetAttemptBudget).toBeInstanceOf(AttemptBudget);
+  expect(generateTarget.mock.calls[1][1]).toBe(firstOptions);
   const [, action] = update.mock.calls[1];
   expect(action).toMatchObject({ $set: { status: 'baseline_completed', baselineSummary: summary } });
   expect(action).not.toHaveProperty('$set.cases');
@@ -206,4 +216,76 @@ it('rejects when the conditional completion write matches no run', async () => {
 
   await expect(runBaseline(runId, deps)).rejects.toThrow(/could not persist baseline completion/i);
   expect(update).toHaveBeenCalledTimes(2);
+});
+
+function setupBudgetedGateway(items: Array<string | LlmError>) {
+  const clock = new FakeClock();
+  const wallNow = () => createdAt.getTime();
+  const quotaStore = new InMemoryQuotaStore();
+  const respond = scriptedResponses(items);
+  const provider = new MockProvider((req, index) => {
+    clock.advance(1);
+    return respond(req, index);
+  });
+  const gateway = createLlmGateway({
+    TARGET_MODEL: targetModel, SWAP_MODEL: 'swap', META_MODELS: ['meta'],
+    TARGET_RPM: 60_000, META_RPM: 60_000, TARGET_DAILY_GUARD: 20, META_DAILY_GUARD: 20,
+  }, { provider, quotaStore, cacheStore: new InMemoryResponseCacheStore({ wallNow }), clock, wallNow, random: () => 0 });
+  return { gateway, provider, quotaStore };
+}
+
+it('fails on actual attempts when retries exhaust a budget that fit the planned cases', async () => {
+  const { store, deps, createGateway } = setup(2);
+  const { gateway, provider, quotaStore } = setupBudgetedGateway([
+    new LlmError('timeout', 'First attempt timed out'), 'correct',
+  ]);
+  createGateway.mockReturnValue(gateway);
+  const generate = gateway.generateTarget;
+  let gatewayError: unknown;
+  vi.spyOn(gateway, 'generateTarget').mockImplementation(async (...args) => {
+    try {
+      return await generate(...args);
+    } catch (error) {
+      gatewayError = error;
+      throw error;
+    }
+  });
+
+  const result = runBaseline(runId, deps);
+  await expect(result).rejects.toMatchObject({ kind: 'run_budget_exhausted', retryable: false });
+  await expect(result).rejects.toBe(gatewayError);
+  expect(provider.calls.map(({ prompt }) => prompt)).toEqual(['First case input', 'First case input']);
+  expect(await quotaStore.used(targetModel, pacificDay(createdAt.getTime()))).toBe(2);
+  const run = await store.getById(runId);
+  expect(run).toMatchObject({ status: 'failed', failureCode: 'run_budget_exhausted' });
+  expect(run).not.toHaveProperty('baselineSummary');
+});
+
+it('gives two runs independent budgets while reusing the same gateway', async () => {
+  const secondId = '507f1f77bcf86cd799439013';
+  const { deps, createGateway } = setup(2);
+  const { gateway, provider, quotaStore } = setupBudgetedGateway(['correct', '{}', 'correct', '{}']);
+  const generate = vi.spyOn(gateway, 'generateTarget');
+  createGateway.mockReturnValue(gateway);
+
+  await expect(runBaseline(runId, deps)).resolves.toMatchObject({ status: 'baseline_completed' });
+  const secondRun = {
+    id: secondId, suiteId, targetModel, maxTargetCalls: 2, baselinePrompt: 'Different saved baseline',
+    status: 'baseline_running', createdAt, updatedAt: createdAt,
+  } as const;
+  await expect(runBaseline(secondId, {
+    ...deps,
+    claimBaseline: vi.fn().mockResolvedValue(secondRun),
+    completeBaseline: vi.fn().mockResolvedValue({ ...secondRun, status: 'baseline_completed' }),
+  })).resolves.toMatchObject({ status: 'baseline_completed' });
+
+  expect(createGateway.mock.calls).toEqual([[targetModel], [targetModel]]);
+  expect(provider.callCount).toBe(4);
+  expect(await quotaStore.used(targetModel, pacificDay(createdAt.getTime()))).toBe(4);
+  const budgets = generate.mock.calls.map(([, opts]) => opts?.targetAttemptBudget);
+  expect(budgets[0]).toBeInstanceOf(AttemptBudget);
+  expect(budgets[2]).toBeInstanceOf(AttemptBudget);
+  expect(budgets[0]).toBe(budgets[1]);
+  expect(budgets[2]).toBe(budgets[3]);
+  expect(budgets[0]).not.toBe(budgets[2]);
 });

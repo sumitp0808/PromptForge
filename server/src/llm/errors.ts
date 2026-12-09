@@ -1,6 +1,7 @@
 export const LlmErrorKind = Object.freeze([
   'rate_limited',          // Per-minute limit. Retry after a wait.
   'daily_quota_exhausted', // Per-day limit. Retrying is pointless.
+  'run_budget_exhausted',
   'timeout',
   'server_error',          // Vendor 5xx.
   'bad_request',           // Invalid request from the app.
