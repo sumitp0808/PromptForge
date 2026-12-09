@@ -29,6 +29,7 @@ export type LlmGatewayOptions = {
 type GatewayRequest = Omit<LlmRequest, 'model'>;
 
 export interface LlmGateway {
+  bindTargetModel(model: string): Pick<LlmGateway, 'generateTarget'>;
   generateTarget(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
   generateSwap(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
   generateMeta(request: GatewayRequest, opts?: CallOptions): Promise<LlmResponse>;
@@ -72,6 +73,12 @@ export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOp
   }
 
   return {
+    bindTargetModel(model) {
+      if (model !== target && model !== swap) {
+        throw new LlmError('bad_request', 'The saved model is not configured for target attempts');
+      }
+      return { generateTarget: (request, opts) => generate(model, request, opts) };
+    },
     generateTarget: (request, opts) => generate(target, request, opts),
     generateSwap: (request, opts) => generate(swap, request, withoutTargetBudget(opts)),
     async generateMeta(request, opts) {

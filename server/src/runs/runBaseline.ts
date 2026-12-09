@@ -7,12 +7,29 @@ import type { LlmGateway } from '../llm/llmGateway.js';
 import type { CallOptions } from '../llm/types.js';
 import type { BaselineSummary, RunFailureCode, RunRecord, RunStore } from './runStore.js';
 
-export type RunBaselineDependencies = Pick<RunStore, 'claimBaseline' | 'completeBaseline' | 'failBaseline'> & {
+type BaselineRunStore = Pick<RunStore, 'claimBaseline' | 'completeBaseline' | 'failBaseline'>;
+
+export type RunBaselineDependencies = BaselineRunStore & {
   getSuiteById: EvalSuiteStore['getById'];
   createGateway: (targetModel: string) => Pick<LlmGateway, 'generateTarget'>;
 };
 
 export type RunBaselineOutcome = { status: 'not_claimed' } | { status: 'baseline_completed'; run: RunRecord };
+
+export function createBaselineExecutor(
+  gateway: Pick<LlmGateway, 'bindTargetModel'>,
+  runs: BaselineRunStore,
+  suites: Pick<EvalSuiteStore, 'getById'>,
+): (runId: string, opts?: CallOptions) => Promise<RunBaselineOutcome> {
+  const deps: RunBaselineDependencies = {
+    claimBaseline: (id) => runs.claimBaseline(id),
+    completeBaseline: (id, summary) => runs.completeBaseline(id, summary),
+    failBaseline: (id, code) => runs.failBaseline(id, code),
+    getSuiteById: (id) => suites.getById(id),
+    createGateway: (model) => gateway.bindTargetModel(model),
+  };
+  return (runId, opts) => runBaseline(runId, deps, opts);
+}
 
 export async function runBaseline(
   runId: string,
