@@ -15,7 +15,9 @@ export type CreateRun = {
 const runStatuses = [
   'queued', 'baseline_running', 'baseline_completed', 'optimization_running', 'optimization_completed', 'failed',
 ] as const;
-const failureCodes = ['suite_not_found', 'case_limit_exceeded', 'run_budget_exhausted', 'aborted', 'evaluation_failed'] as const;
+const failureCodes = [
+  'suite_not_found', 'case_limit_exceeded', 'run_budget_exhausted', 'aborted', 'evaluation_failed', 'worker_interrupted',
+] as const;
 
 export type RunStatus = (typeof runStatuses)[number];
 export type RunFailureCode = (typeof failureCodes)[number];
@@ -48,7 +50,19 @@ export type RunRecord = CreateRun & {
   failureCode?: RunFailureCode;
 };
 
-type StoredRun = Omit<RunRecord, 'id' | 'suiteId'> & { suiteId: mongoose.Types.ObjectId };
+type WorkerLease = { token: string; expiresAt: Date };
+
+type StoredRun = Omit<RunRecord, 'id' | 'suiteId'> & {
+  suiteId: mongoose.Types.ObjectId;
+  workerLease?: WorkerLease;
+};
+
+function activeWorkerLease(token: string) {
+  return {
+    'workerLease.token': token,
+    $expr: { $gt: ['$workerLease.expiresAt', '$$NOW'] },
+  };
+}
 
 const baselineSchema = new Schema<BaselineSummary>({
   score: { type: Number, required: true, min: 0, max: 1 },
@@ -92,6 +106,11 @@ const optimizationQueueSchema = new Schema<OptimizationQueueEntry>({
   enqueuedAt: { type: Date, required: true },
 }, { _id: false, id: false });
 
+const workerLeaseSchema = new Schema<WorkerLease>({
+  token: { type: String, required: true },
+  expiresAt: { type: Date, required: true },
+}, { _id: false, id: false });
+
 const runSchema = new Schema<StoredRun>({
   suiteId: { type: Schema.Types.ObjectId, ref: 'EvalSuiteSnapshot', required: true },
   baselinePrompt: { type: String, required: true },
@@ -102,10 +121,12 @@ const runSchema = new Schema<StoredRun>({
   optimizationSummary: optimizationSchema,
   optimizationFailure: optimizationFailureSchema,
   optimizationQueue: optimizationQueueSchema,
+  workerLease: workerLeaseSchema,
   failureCode: { type: String, enum: failureCodes },
 }, { timestamps: true, versionKey: false });
 
 runSchema.index({ status: 1, 'optimizationQueue.enqueuedAt': 1, _id: 1 });
+runSchema.index({ status: 1, 'workerLease.expiresAt': 1 });
 
 const RunModel = mongoose.model('EvalRun', runSchema);
 
@@ -224,26 +245,71 @@ export class RunStore {
     return this.transition(id, 'queued', { status: 'optimization_running' });
   }
 
-  completeOptimization(id: string, optimizationSummary: OptimizationSummary): Promise<RunRecord | undefined> {
-    return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary });
+  async claimWorkerOptimization(id: string, token: string, leaseMs: number): Promise<RunRecord | undefined> {
+    if (!mongoose.isObjectIdOrHexString(id)) return undefined;
+    const doc = await RunModel.findOneAndUpdate(
+      {
+        _id: id, status: 'queued', workerLease: { $exists: false },
+        'optimizationQueue.enqueuedAt': { $exists: true },
+      },
+      [{ $set: {
+        status: 'optimization_running',
+        workerLease: { token: { $literal: token }, expiresAt: { $add: ['$$NOW', leaseMs] } },
+      } }],
+      { returnDocument: 'after' },
+    ).lean().exec();
+    return doc ? toRecord(doc) : undefined;
   }
 
-  failOptimization(id: string, failureCode: RunFailureCode, failure?: OptimizationFailure): Promise<RunRecord | undefined> {
+  async renewWorkerOptimization(id: string, token: string, leaseMs: number): Promise<boolean> {
+    if (!mongoose.isObjectIdOrHexString(id)) return false;
+    const result = await RunModel.updateOne(
+      { _id: id, status: 'optimization_running', ...activeWorkerLease(token) },
+      [{ $set: { 'workerLease.expiresAt': { $add: ['$$NOW', leaseMs] } } }],
+      { timestamps: false },
+    ).exec();
+    return result.matchedCount === 1;
+  }
+
+  async recoverExpiredOptimizationRuns(): Promise<void> {
+    await RunModel.updateMany(
+      {
+        status: 'optimization_running',
+        'workerLease.expiresAt': { $type: 'date' },
+        $expr: { $lte: ['$workerLease.expiresAt', '$$NOW'] },
+      },
+      { $set: { status: 'failed', failureCode: 'worker_interrupted' }, $unset: { workerLease: 1 } },
+      { runValidators: true },
+    ).exec();
+  }
+
+  completeOptimization(id: string, optimizationSummary: OptimizationSummary, token?: string): Promise<RunRecord | undefined> {
+    return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary }, token);
+  }
+
+  failOptimization(
+    id: string, failureCode: RunFailureCode, failure?: OptimizationFailure, token?: string,
+  ): Promise<RunRecord | undefined> {
     return this.transition(id, 'optimization_running', {
       status: 'failed', failureCode,
       ...(failure && { optimizationFailure: { phase: failure.phase, errorKind: failure.errorKind } }),
-    });
+    }, token);
   }
 
   private async transition(
     id: string,
     from: 'queued' | 'baseline_running' | 'optimization_running',
     changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'optimizationFailure' | 'failureCode'>,
+    token?: string,
   ): Promise<RunRecord | undefined> {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;
+    const filter = { _id: id, status: from };
+    const ownership = from === 'optimization_running'
+      ? token === undefined ? { workerLease: { $exists: false } } : activeWorkerLease(token)
+      : {};
     const doc = await RunModel.findOneAndUpdate(
-      { _id: id, status: from },
-      { $set: changes },
+      { ...filter, ...ownership },
+      { $set: changes, ...(token !== undefined && { $unset: { workerLease: 1 } }) },
       { returnDocument: 'after', runValidators: true },
     ).lean().exec();
     return doc ? toRecord(doc) : undefined;

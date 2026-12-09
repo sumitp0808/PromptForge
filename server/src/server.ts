@@ -7,7 +7,7 @@ import { realClock } from './llm/clock.js';
 import { createLlmGateway } from './llm/llmGateway.js';
 import { logger } from './logger.js';
 import { runOptimizationWorker } from './runs/optimizationWorker.js';
-import { runOptimizationJob } from './runs/runOptimizationJob.js';
+import { createWorkerOptimizationExecutor } from './runs/workerOptimizationExecutor.js';
 import { RunStore } from './runs/runStore.js';
 import { runServerLifecycle } from './serverLifecycle.js';
 
@@ -59,16 +59,15 @@ try {
     }),
     prepareWorker: () => {
       const gateway = createLlmGateway(config);
-      const jobDeps = {
-        gateway,
-        claimOptimization: (id: string) => runs.claimOptimization(id),
-        completeOptimization: runs.completeOptimization.bind(runs),
-        failOptimization: runs.failOptimization.bind(runs),
-        getSuiteById: (id: string) => suites.getById(id),
-      };
+      const execute = createWorkerOptimizationExecutor({
+        gateway, runs, getSuiteById: (id) => suites.getById(id), clock: realClock,
+      });
       return (signal) => runOptimizationWorker({
-        findNextJob: () => runs.findNextOptimizationJob(),
-        execute: (id, seed, maxRounds) => runOptimizationJob(id, jobDeps, seed, maxRounds),
+        findNextJob: async () => {
+          await runs.recoverExpiredOptimizationRuns();
+          return runs.findNextOptimizationJob();
+        },
+        execute,
         clock: realClock,
         pollIntervalMs: 1000,
       }, signal);

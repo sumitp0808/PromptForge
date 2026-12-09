@@ -108,7 +108,7 @@ it('uses the saved inputs and one fresh budget, then persists only the compact o
 
   expect(update).toHaveBeenCalledTimes(2);
   expect(update.mock.calls.map(([filter]) => ({ ...filter, _id: String(filter._id) }))).toEqual([
-    { _id: runId, status: 'queued' }, { _id: runId, status: 'optimization_running' },
+    { _id: runId, status: 'queued' }, { _id: runId, status: 'optimization_running', workerLease: { $exists: false } },
   ]);
   const [, action] = update.mock.calls[1];
   expect(action).toMatchObject({ $set: { status: 'optimization_completed', optimizationSummary: summary } });
@@ -157,7 +157,7 @@ it('never lets the optimization terminal writes update a baseline-running run', 
   await expect(store.completeOptimization(runId, summary)).resolves.toBeUndefined();
   await expect(store.failOptimization(runId, 'evaluation_failed')).resolves.toBeUndefined();
   expect(update.mock.calls.slice(1).map(([filter]) => ({ ...filter, _id: String(filter._id) }))).toEqual([
-    { _id: runId, status: 'optimization_running' }, { _id: runId, status: 'optimization_running' },
+    { _id: runId, status: 'optimization_running', workerLease: { $exists: false } }, { _id: runId, status: 'optimization_running', workerLease: { $exists: false } },
   ]);
   expect(await store.getById(runId)).toMatchObject({ status: 'baseline_running' });
 });
