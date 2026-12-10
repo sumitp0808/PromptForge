@@ -34,4 +34,6 @@ Copy `server/.env.example` to `server/.env` and configure MongoDB and Gemini. Se
 
 Set `SERVER_URL` before running the frontend build. Rebuild the frontend after changing it. Set `FRONTENT_URL` to the exact public frontend origin and restart the backend after changing it. Configure the frontend host to serve `index.html` for client routes such as `/runs/<id>`.
 
+On Vercel, set the frontend project's Root Directory to `web` so it loads `web/vercel.json` and serves direct run links.
+
 Set `MONGODB_URI`, `GEMINI_API_KEY`, and `OPTIMIZATION_WORKER_ENABLED=true` on the backend service. Keep the local URL variables unset to use the development proxy and the same-origin demo.
