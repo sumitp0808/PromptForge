@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { apiUrl } from './apiUrl.js';
 
 type Comparison = {
   originalModel: string;
@@ -39,7 +40,7 @@ export function ModelSwapResult({ runId }: { runId: string }) {
     request.current = controller;
     setView({ kind: 'loading' });
     try {
-      const response = await fetch('/api/runs/' + encodeURIComponent(runId) + '/model-swap', {
+      const response = await fetch(apiUrl(`/runs/${encodeURIComponent(runId)}/model-swap`), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
       });
       if (controller.signal.aborted) return;

@@ -1,6 +1,11 @@
 import { z } from 'zod';
 
 const envNumber = z.string().trim().min(1).pipe(z.coerce.number());
+const frontendOrigin = z.string().trim().pipe(z.url({ protocol: /^https?$/ }))
+  .transform((value) => new URL(value))
+  .refine((url) => url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash,
+    'Expected a frontend origin without credentials, a path, a query, or a fragment')
+  .transform((url) => url.origin);
 
 const modelPrices = z.record(z.string().min(1), z.strictObject({
   inputPerMillion: z.number().nonnegative(),
@@ -10,6 +15,7 @@ const modelPrices = z.record(z.string().min(1), z.strictObject({
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: envNumber.pipe(z.number().int().min(1).max(65535)).default(4000),
+  FRONTENT_URL: frontendOrigin.optional(),
   MONGODB_URI: z.string().trim().min(1),
   GEMINI_API_KEY: z.string().optional(),
   LLM_PRICING_USD_JSON: z.string().transform((value, ctx) => {

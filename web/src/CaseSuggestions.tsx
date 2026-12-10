@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { apiUrl } from './apiUrl.js';
 import { CaseFields } from './CaseFields.js';
 import { emptyCase, prepareCase } from './caseDraft.js';
 import type { CaseDraft, CaseEdits } from './caseDraft.js';
@@ -57,7 +58,7 @@ export function CaseSuggestions({ taskDescription, cases, disabled, onAccept }: 
         const result = prepareCase(draft);
         return 'value' in result ? [result.value] : [];
       });
-      const response = await fetch('/api/eval-suites/suggestions', {
+      const response = await fetch(apiUrl('/eval-suites/suggestions'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ taskDescription, examples }),

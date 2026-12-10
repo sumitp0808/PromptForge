@@ -26,3 +26,16 @@ it('returns 503 when the database check rejects', async () => {
 
   expect(response.body).toEqual({ status: 'degraded', db: 'down', uptime: expect.any(Number) });
 });
+
+it('allows the configured frontend origin on API responses and JSON preflight requests', async () => {
+  const frontendOrigin = 'https://web.example';
+  const app = createApp({ checkDb: async () => true, frontendOrigin });
+  await request(app).get('/health').set('Origin', frontendOrigin)
+    .expect(200).expect('Access-Control-Allow-Origin', frontendOrigin).expect('Vary', 'Origin');
+  await request(app).options('/runs').set('Origin', frontendOrigin)
+    .set('Access-Control-Request-Method', 'POST').set('Access-Control-Request-Headers', 'content-type')
+    .expect(204).expect('Access-Control-Allow-Origin', frontendOrigin)
+    .expect('Access-Control-Allow-Methods', 'GET, HEAD, POST').expect('Access-Control-Allow-Headers', 'Content-Type');
+  await request(app).get('/health').set('Origin', 'https://other.example').expect(200)
+    .expect((response) => expect(response.headers).not.toHaveProperty('access-control-allow-origin'));
+});

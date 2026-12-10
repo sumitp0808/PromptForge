@@ -25,6 +25,7 @@ let gateway: LlmGateway | undefined;
 const getGateway = () => gateway ??= createLlmGateway(config);
 const buildApp = (signal: AbortSignal) => createApp({
   checkDb: ping,
+  frontendOrigin: config.FRONTENT_URL,
   createEvalSuite: (suite) => suites.create(suite),
   suggestionGateway: { generateMeta: (request, options) => getGateway().generateMeta(request, options) },
   runStatus: {

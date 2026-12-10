@@ -9,14 +9,33 @@ import type { RunStatusRouteDependencies } from './runs/runStatusRoutes.js';
 
 type AppOptions = {
   checkDb: () => Promise<boolean>;
+  frontendOrigin?: string;
   createEvalSuite?: EvalSuiteStore['create'];
   suggestionGateway?: Pick<LlmGateway, 'generateMeta'>;
   runs?: RunRouteDependencies;
   runStatus?: RunStatusRouteDependencies;
 };
 
-export function createApp({ checkDb, createEvalSuite, suggestionGateway, runs, runStatus }: AppOptions) {
+export function createApp({ checkDb, frontendOrigin, createEvalSuite, suggestionGateway, runs, runStatus }: AppOptions) {
   const app = express();
+  if (frontendOrigin) {
+    app.use((request, response, next) => {
+      response.vary('Origin');
+      if (request.get('Origin') !== frontendOrigin) {
+        next();
+        return;
+      }
+
+      response.set('Access-Control-Allow-Origin', frontendOrigin);
+      if (request.method === 'OPTIONS' && request.get('Access-Control-Request-Method')) {
+        response.set('Access-Control-Allow-Methods', 'GET, HEAD, POST');
+        response.set('Access-Control-Allow-Headers', 'Content-Type');
+        response.status(204).end();
+        return;
+      }
+      next();
+    });
+  }
   if (runStatus) app.use(createRunStatusRouter(runStatus));
   // These routers handle their own JSON parse failures.
   if (createEvalSuite || suggestionGateway) app.use(createEvalSuiteRouter(createEvalSuite, suggestionGateway));

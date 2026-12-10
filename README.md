@@ -24,3 +24,14 @@ The fixture demonstrates a better held-out score and a lower swap score. It uses
 ## Live development
 
 Copy `server/.env.example` to `server/.env` and configure MongoDB and Gemini. Set `OPTIMIZATION_WORKER_ENABLED=true` to process queued optimizations. Run `npm.cmd --prefix server run dev` and `npm.cmd --prefix web run dev` in separate terminals.
+
+## Separate frontend and backend deployments
+
+| Service | Environment variable | Example |
+| --- | --- | --- |
+| Frontend build | `SERVER_URL` | `https://api.promptforge.example.com` |
+| Backend runtime | `FRONTENT_URL` | `https://promptforge.example.com` |
+
+Set `SERVER_URL` before running the frontend build. Rebuild the frontend after changing it. Set `FRONTENT_URL` to the exact public frontend origin and restart the backend after changing it. Configure the frontend host to serve `index.html` for client routes such as `/runs/<id>`.
+
+Set `MONGODB_URI`, `GEMINI_API_KEY`, and `OPTIMIZATION_WORKER_ENABLED=true` on the backend service. Keep the local URL variables unset to use the development proxy and the same-origin demo.

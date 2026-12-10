@@ -37,6 +37,16 @@ it('rejects a non-numeric PORT', () => {
   expect(() => parseConfig({ MONGODB_URI: mongoUri, PORT: 'abc' })).toThrow(/PORT/);
 });
 
+it('normalizes the deployed frontend origin', () => {
+  expect(parseConfig({ MONGODB_URI: mongoUri, FRONTENT_URL: 'https://web.example:443/' }).FRONTENT_URL)
+    .toBe('https://web.example');
+});
+
+it.each(['web.example', 'ftp://web.example', 'https://web.example/runs', 'https://user@web.example'])
+  ('rejects an invalid frontend origin of %s', (value) => {
+    expect(() => parseConfig({ MONGODB_URI: mongoUri, FRONTENT_URL: value })).toThrow(/FRONTENT_URL/);
+  });
+
 it('accepts false without a Gemini key and parses true when gateway config is valid', () => {
   expect(parseConfig({ MONGODB_URI: mongoUri, OPTIMIZATION_WORKER_ENABLED: 'false' }).OPTIMIZATION_WORKER_ENABLED)
     .toBe(false);

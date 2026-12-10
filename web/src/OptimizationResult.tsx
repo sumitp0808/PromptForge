@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiUrl } from './apiUrl.js';
 import { ModelSwapResult } from './ModelSwapResult.js';
 import { RunExportActions } from './RunExportActions.js';
 
@@ -33,7 +34,7 @@ export function OptimizationResult({ runId, scores }: { runId: string; scores?: 
       if (controller.signal.aborted) return;
 
       try {
-        const response = await fetch('/api/runs/' + encodeURIComponent(runId) + '/result', {
+        const response = await fetch(apiUrl(`/runs/${encodeURIComponent(runId)}/result`), {
           signal: controller.signal,
         });
         if (!response.ok) throw new Error('Result request failed');

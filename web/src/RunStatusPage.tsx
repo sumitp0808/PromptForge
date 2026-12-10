@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiUrl } from './apiUrl.js';
 import { OptimizationResult } from './OptimizationResult.js';
 import type { OptimizationScores } from './OptimizationResult.js';
 
@@ -121,7 +122,7 @@ function useRunStatus(runId: string) {
 
   useEffect(() => {
     const controller = new AbortController();
-    const url = '/api/runs/' + encodeURIComponent(runId);
+    const url = apiUrl(`/runs/${encodeURIComponent(runId)}`);
     let stream: EventSource | undefined;
 
     function closeStream() {

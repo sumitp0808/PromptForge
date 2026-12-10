@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { apiUrl } from './apiUrl.js';
 import { RunStatusPage } from './RunStatusPage.js';
 import { CaseFields } from './CaseFields.js';
 import { CaseSuggestions } from './CaseSuggestions.js';
@@ -24,8 +25,8 @@ const failureMessages: Record<Step, string> = {
   enqueue: 'Could not queue optimization. Retry enqueue to use the same saved run.',
 };
 
-async function post(path: string, body: object): Promise<unknown> {
-  const response = await fetch('/api' + path, {
+async function post(path: `/${string}`, body: object): Promise<unknown> {
+  const response = await fetch(apiUrl(path), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -206,7 +207,7 @@ function RunSubmission({ demo }: { demo: boolean }) {
 
       step = 'enqueue';
       setSubmission({ status: 'pending', step, runId });
-      await post('/runs/' + encodeURIComponent(runId) + '/optimization', { seed: runId });
+      await post(`/runs/${encodeURIComponent(runId)}/optimization`, { seed: runId });
       setSubmission({ status: 'queued', runId });
     } catch {
       setSubmission({ status: 'failed', step, runId });

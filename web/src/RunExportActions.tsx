@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { apiUrl } from './apiUrl.js';
 import { promptDiff } from './promptDiff.js';
 
 type Export = { json: string; baseline: string | null; winner: string | null };
@@ -45,7 +46,7 @@ export function RunExportActions({ runId }: { runId: string }) {
     try {
       let result = saved;
       if (!result) {
-        const response = await fetch('/api/runs/' + encodeURIComponent(runId) + '/export', { signal: controller.signal });
+        const response = await fetch(apiUrl(`/runs/${encodeURIComponent(runId)}/export`), { signal: controller.signal });
         if (!response.ok) throw new Error('Run export request failed');
         result = readExport(await response.text(), runId);
       }
