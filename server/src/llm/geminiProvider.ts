@@ -13,6 +13,7 @@ export type GeminiProviderOptions = {
 type JsonObject = Record<string, unknown>;
 
 const SAFETY_FINISH_REASONS = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
+const HIGH_DEMAND_RETRY_DELAY_MS = 15_000;
 
 function object(value: unknown): JsonObject | undefined {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value as JsonObject;
@@ -183,9 +184,11 @@ export class GeminiProvider implements LlmProvider {
     const vendorDetail = vendorMessage ? ` ${vendorMessage}` : '';
     const quotaDetail = quotaIds.length > 0 ? ` [quota: ${quotaIds.join(', ')}]` : '';
     const message = `Gemini returned HTTP ${response.status}.${hint}${vendorDetail}${quotaDetail}`;
+    const highDemand = response.status === 503 && /high demand/i.test(vendorMessage);
 
     return this.failure(kind, message, {
-      retryAfterMs: retryDelayMs(details, vendorMessage, response.headers),
+      retryAfterMs: retryDelayMs(details, vendorMessage, response.headers)
+        ?? (highDemand ? HIGH_DEMAND_RETRY_DELAY_MS : undefined),
       vendorUsage: readUsage(payload),
     });
   }

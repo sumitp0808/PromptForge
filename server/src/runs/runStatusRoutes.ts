@@ -3,11 +3,17 @@ import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { z } from 'zod';
 import type { EvalSuiteStore } from '../eval/evalSuiteStore.js';
 import type { Clock } from '../llm/clock.js';
+import { isLlmError, LlmErrorKind } from '../llm/errors.js';
+import type { ModelSwapStore } from './modelSwapStore.js';
+import type { ModelSwapComparison } from './modelSwapStore.js';
+import type { runModelSwap } from './runModelSwap.js';
 import type { RunRecord, RunStore } from './runStore.js';
 
 export type RunStatusRouteDependencies = {
   getById: RunStore['getById'];
   getSuiteById?: EvalSuiteStore['getById'];
+  getModelSwap?: ModelSwapStore['getLatestCompleted'];
+  startModelSwap?: (runId: string) => ReturnType<typeof runModelSwap>;
   clock: Pick<Clock, 'sleep'>;
   shutdown: AbortSignal;
 };
@@ -162,6 +168,70 @@ function readExport({ getById, getSuiteById }: RunStatusRouteDependencies): Requ
   };
 }
 
+function publicComparison({ runId, originalModel, swapModel, originalScore, swapScore, caseCount, difference }: ModelSwapComparison) {
+  return { runId, originalModel, swapModel, originalScore, swapScore, caseCount, difference };
+}
+
+function readModelSwap(getModelSwap: ModelSwapStore['getLatestCompleted']): RequestHandler<{ runId: string }> {
+  return async (request, response) => {
+    const id = idSchema.safeParse(request.params.runId);
+    if (!id.success) {
+      response.status(400).json(invalidId);
+      return;
+    }
+
+    try {
+      const saved = await getModelSwap(id.data);
+      if (!saved) {
+        response.status(404).json({ error: 'Model-swap comparison not found' });
+        return;
+      }
+      response.set('Cache-Control', 'no-store').json(publicComparison(saved));
+    } catch {
+      response.status(503).json(unavailable);
+    }
+  };
+}
+
+function startModelSwap(getSaved: ModelSwapStore['getLatestCompleted'],
+  start: NonNullable<RunStatusRouteDependencies['startModelSwap']>): RequestHandler<{ runId: string }> {
+  return async (request, response) => {
+    const id = idSchema.safeParse(request.params.runId);
+    if (!id.success) {
+      response.status(400).json(invalidId);
+      return;
+    }
+    if (!request.is('application/json')) {
+      response.status(415).json({ error: 'Expected application/json' });
+      return;
+    }
+    response.set('Cache-Control', 'no-store');
+
+    try {
+      const saved = await getSaved(id.data);
+      if (saved) {
+        response.json(publicComparison(saved));
+        return;
+      }
+      const outcome = await start(id.data);
+      if (outcome.status === 'completed') {
+        response.json(publicComparison(outcome.comparison));
+      } else if (outcome.status === 'run_not_found') {
+        response.status(404).json(notFound);
+      } else if (outcome.status === 'not_claimed') {
+        const completed = await getSaved(id.data);
+        if (completed) response.json(publicComparison(completed));
+        else response.status(409).json({ error: 'comparison_in_progress' });
+      } else {
+        response.status(409).json({ error: outcome.status });
+      }
+    } catch (error) {
+      const kind = isLlmError(error) && LlmErrorKind.includes(error.kind) ? error.kind : undefined;
+      response.status(503).json({ error: 'comparison_failed', kind });
+    }
+  };
+}
+
 function streamStatus({ getById, clock, shutdown }: RunStatusRouteDependencies): RequestHandler<{ runId: string }> {
   return async (request, response) => {
     const id = idSchema.safeParse(request.params.runId);
@@ -238,6 +308,10 @@ export function createRunStatusRouter(deps: RunStatusRouteDependencies) {
   router.get('/runs/:runId/events', streamStatus(deps));
   router.get('/runs/:runId/result', readResult(deps));
   router.get('/runs/:runId/export', readExport(deps));
+  if (deps.getModelSwap) router.get('/runs/:runId/model-swap', readModelSwap(deps.getModelSwap));
+  if (deps.getModelSwap && deps.startModelSwap) {
+    router.post('/runs/:runId/model-swap', startModelSwap(deps.getModelSwap, deps.startModelSwap));
+  }
   router.use(rejectInvalidPath);
   return router;
 }

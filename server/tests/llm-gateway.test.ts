@@ -82,7 +82,9 @@ it('tries meta models in order, skips duplicates, and returns the target respons
   await expect(gateway.generateMeta(request, opts)).resolves.toMatchObject({ model: 'target', text: 'target reply' });
   expect(reserve.mock.calls.map(([model]) => model)).toEqual(['meta-b', 'meta-a', 'target']);
   expect(provider.calls.map((call) => call.model)).toEqual(['meta-b', 'meta-a', 'target']);
-  expect(generate.mock.calls.every(([, options]) => options === opts)).toBe(true);
+  const signal = generate.mock.calls[0][1]?.signal;
+  expect(signal).toBeDefined();
+  expect(generate.mock.calls.every(([, options]) => options?.signal === signal)).toBe(true);
 });
 
 it('skips the vendor for an exhausted local model and advances to the next meta model', async () => {
@@ -109,6 +111,20 @@ it('preserves a non-quota error after retries and does not try another model', a
 
   await expect(gateway.generateMeta(request)).rejects.toBe(last);
   expect(provider.calls.map((call) => call.model)).toEqual(['meta-a', 'meta-a', 'meta-a', 'meta-a']);
+});
+
+it.each(['timeout', 'aborted'] as const)('ends meta retries during a vendor-directed backoff with %s', async (kind) => {
+  const busy = new LlmError('server_error', 'Unavailable', { retryAfterMs: 300_000 });
+  const { gateway, provider, clock } = setup(scriptedResponses([busy, 'unused']));
+  const sleep = vi.spyOn(clock, 'sleep');
+  const caller = new AbortController();
+  const assertion = expect(gateway.generateMeta(request, { signal: caller.signal })).rejects.toMatchObject({ kind });
+
+  await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(300_000, expect.any(AbortSignal)));
+  if (kind === 'timeout') clock.advance(90_000);
+  else caller.abort();
+  await assertion;
+  expect(provider.callCount).toBe(1);
 });
 
 it('checks cancellation before the first meta candidate', async () => {
@@ -158,11 +174,11 @@ it('shares cached responses and uses the smaller RPM for an overlapping model', 
   const response = await gateway.generateTarget(request);
   const sleep = vi.spyOn(clock, 'sleep');
   await expect(gateway.generateMeta(request)).resolves.toEqual(response);
-  expect(sleep).not.toHaveBeenCalled();
+  expect(sleep).toHaveBeenCalledTimes(1); // Only the meta deadline timer, with no rate-limit wait.
 
   const pending = gateway.generateMeta({ ...request, prompt: 'Another case' });
   await Promise.resolve();
-  expect(sleep).toHaveBeenCalledWith(4999, undefined);
+  expect(sleep).toHaveBeenCalledWith(4999, expect.any(AbortSignal));
   expect(provider.callCount).toBe(1);
   clock.advance(4999);
   await expect(pending).resolves.toMatchObject({ text: 'second', model: 'target' });

@@ -5,6 +5,8 @@ import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { FakeClock } from '../src/llm/clock.js';
+import { LlmError } from '../src/llm/errors.js';
+import type { ModelSwapStore } from '../src/runs/modelSwapStore.js';
 import type { RunRecord, RunStore } from '../src/runs/runStore.js';
 import { runServerLifecycle } from '../src/serverLifecycle.js';
 
@@ -24,6 +26,59 @@ const failed: RunRecord = {
   ...running, status: 'failed', failureCode: 'evaluation_failed',
   optimizationFailure: { phase: 'meta_proposal', errorKind: 'timeout' },
 };
+
+it('returns only the saved model-swap scores, models, and held-out case count', async () => {
+  const saved = { runId, originalModel: 'original', swapModel: 'swap', originalScore: 1, swapScore: 0.5,
+    caseCount: 2, difference: -0.5 };
+  const getModelSwap = vi.fn<ModelSwapStore['getLatestCompleted']>().mockResolvedValue({ ...saved, secret } as typeof saved);
+  const app = createApp({ checkDb: async () => true, runStatus: {
+    getById: async () => undefined, getModelSwap, clock: new FakeClock(), shutdown: new AbortController().signal,
+  } });
+
+  const response = await request(app).get(statusPath + '/model-swap').expect(200).expect('Cache-Control', 'no-store');
+  expect(response.body).toEqual(saved);
+  expect(getModelSwap).toHaveBeenCalledExactlyOnceWith(runId);
+});
+
+it('handles missing, invalid, and unavailable model-swap lookups without exposing raw errors', async () => {
+  const getModelSwap = vi.fn<ModelSwapStore['getLatestCompleted']>().mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error(secret));
+  const app = createApp({ checkDb: async () => true, runStatus: {
+    getById: async () => undefined, getModelSwap, clock: new FakeClock(), shutdown: new AbortController().signal,
+  } });
+
+  await request(app).get('/runs/invalid/model-swap').expect(400, { error: 'Invalid run ID' });
+  expect(getModelSwap).not.toHaveBeenCalled();
+  await request(app).get(statusPath + '/model-swap').expect(404, { error: 'Model-swap comparison not found' });
+  await request(app).get(statusPath + '/model-swap').expect(503, { error: 'Run persistence is unavailable' });
+});
+
+it('generates a comparison once and reuses the saved scores on subsequent requests', async () => {
+  const saved = { runId, originalModel: 'original', swapModel: 'swap', originalScore: 1, swapScore: 0.5,
+    caseCount: 2, difference: -0.5 };
+  const getModelSwap = vi.fn<ModelSwapStore['getLatestCompleted']>()
+    .mockResolvedValueOnce(undefined).mockResolvedValue(saved);
+  const startModelSwap = vi.fn().mockResolvedValue({ status: 'completed', comparison: { ...saved, secret } });
+  const app = createApp({ checkDb: async () => true, runStatus: {
+    getById: async () => undefined, getModelSwap, startModelSwap, clock: new FakeClock(), shutdown: new AbortController().signal,
+  } });
+  const path = statusPath + '/model-swap';
+  await request(app).post(path).expect(415);
+  await request(app).post(path).send({}).expect(200, saved);
+  await request(app).post(path).send({}).expect(200, saved);
+  expect(startModelSwap).toHaveBeenCalledExactlyOnceWith(runId);
+});
+
+it('reports overlapping checks and exposes only the safe error kind when a check fails', async () => {
+  const startModelSwap = vi.fn().mockResolvedValueOnce({ status: 'not_claimed' })
+    .mockRejectedValueOnce(new LlmError('server_error', secret));
+  const app = createApp({ checkDb: async () => true, runStatus: {
+    getById: async () => undefined, getModelSwap: async () => undefined, startModelSwap,
+    clock: new FakeClock(), shutdown: new AbortController().signal,
+  } });
+  await request(app).post(statusPath + '/model-swap').send({}).expect(409, { error: 'comparison_in_progress' });
+  await request(app).post(statusPath + '/model-swap').send({}).expect(503, { error: 'comparison_failed', kind: 'server_error' });
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

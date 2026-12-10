@@ -1,6 +1,6 @@
 import type { Config } from '../config/index.js';
 import { CachedProvider } from './cachedProvider.js';
-import { throwIfAborted } from './clock.js';
+import { realClock, throwIfAborted } from './clock.js';
 import type { Clock } from './clock.js';
 import { isLlmError, LlmError } from './errors.js';
 import { GeminiProvider } from './geminiProvider.js';
@@ -27,6 +27,7 @@ export type LlmGatewayOptions = {
 };
 
 type GatewayRequest = Omit<LlmRequest, 'model'>;
+const META_REQUEST_TIMEOUT_MS = 90_000;
 
 export interface LlmGateway {
   bindTargetModel(model: string): Pick<LlmGateway, 'generateTarget'>;
@@ -48,6 +49,7 @@ function defaultProvider(apiKey: string | undefined): LlmProvider {
 
 export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOptions = {}): LlmGateway {
   const provider = options.provider ?? defaultProvider(config.GEMINI_API_KEY);
+  const clock = options.clock ?? realClock;
   const { TARGET_MODEL: target, SWAP_MODEL: swap, TARGET_RPM: targetRpm, META_RPM: metaRpm } = config;
   const rpm = new Map([[target, targetRpm], [swap, targetRpm]]);
   for (const model of config.META_MODELS) {
@@ -59,7 +61,7 @@ export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOp
   const prices = new Map(Object.entries(config.LLM_PRICING_USD_JSON ?? {}));
   const resilient = new ResilientProvider(new QuotaGuardedProvider(provider, ledger, prices), {
     rpmByModel: Object.fromEntries(rpm),
-    clock: options.clock,
+    clock,
     random: options.random,
   });
   const chain = new CachedProvider(resilient,
@@ -83,16 +85,37 @@ export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOp
     generateTarget: (request, opts) => generate(target, request, opts),
     generateSwap: (request, opts) => generate(swap, request, withoutTargetBudget(opts)),
     async generateMeta(request, opts) {
-      const metaOptions = withoutTargetBudget(opts);
-      for (const model of fallbackModels) {
-        try {
-          return await generate(model, request, metaOptions);
-        } catch (error) {
-          if (!isLlmError(error) || error.kind !== 'daily_quota_exhausted') throw error;
+      const callerSignal = opts?.signal;
+      throwIfAborted(callerSignal);
+      const deadline = new AbortController();
+      const timer = new AbortController();
+      const signal = callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal;
+      const metaOptions = { ...withoutTargetBudget(opts), signal };
+      const expiration = clock.sleep(META_REQUEST_TIMEOUT_MS, timer.signal).then(
+        () => deadline.abort(),
+        () => { if (!timer.signal.aborted) deadline.abort(); },
+      );
+      try {
+        let response: LlmResponse | undefined;
+        for (const model of fallbackModels) {
+          try {
+            response = await generate(model, request, metaOptions);
+            break;
+          } catch (error) {
+            if (!isLlmError(error) || error.kind !== 'daily_quota_exhausted') throw error;
+          }
         }
+        response ??= await generate(lastMetaModel, request, metaOptions);
+        throwIfAborted(signal);
+        return response;
+      } catch (error) {
+        throwIfAborted(callerSignal);
+        if (deadline.signal.aborted) throw new LlmError('timeout', 'Meta model request exceeded 90 seconds', { cause: error });
+        throw error;
+      } finally {
+        timer.abort();
+        await expiration;
       }
-
-      return generate(lastMetaModel, request, metaOptions);
     },
   };
 }

@@ -13,7 +13,7 @@ it('parses a valid environment and applies frozen defaults', () => {
     OPTIMIZATION_WORKER_ENABLED: false,
     TARGET_MODEL: 'gemini-3.5-flash-lite',
     SWAP_MODEL: 'gemini-3.1-flash-lite',
-    META_MODELS: ['gemini-3.8-flash', 'gemini-3.6-flash'],
+    META_MODELS: ['gemini-3.6-flash'],
     TARGET_RPM: 12,
     META_RPM: 4,
     TARGET_DAILY_GUARD: 450,

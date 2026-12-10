@@ -1,4 +1,5 @@
 import type { LlmUsage } from './types.js';
+import type { LlmErrorKind } from './errors.js';
 
 export type ModelPrice = { inputPerMillion: number; outputPerMillion: number };
 export type VendorUsage = { usage: LlmUsage; complete: boolean };
@@ -13,6 +14,7 @@ export type RunAccountingSummary = {
 
 export class RunAccounting {
   private vendorAttempts = 0;
+  private lastProviderErrorKind?: LlmErrorKind;
   private cacheHits = 0;
   private readonly vendorTokens = { inputTokens: 0, outputTokens: 0 };
   private incomplete = 0;
@@ -23,12 +25,13 @@ export class RunAccounting {
     this.cacheHits++;
   }
 
-  beginAttempt(price?: ModelPrice): (report?: VendorUsage) => void {
+  beginAttempt(price?: ModelPrice): (report?: VendorUsage, errorKind?: LlmErrorKind) => void {
     this.vendorAttempts++;
     this.incomplete++;
     if (!price) this.unpriced++;
 
-    return (report) => {
+    return (report, errorKind) => {
+      if (errorKind) this.lastProviderErrorKind = errorKind;
       if (!report) return;
       const { inputTokens, outputTokens } = report.usage;
       this.vendorTokens.inputTokens += inputTokens;
@@ -38,6 +41,10 @@ export class RunAccounting {
       if (price) this.cost += inputTokens / 1_000_000 * price.inputPerMillion
         + outputTokens / 1_000_000 * price.outputPerMillion;
     };
+  }
+
+  failureDiagnostics() {
+    return { vendorAttempts: this.vendorAttempts, lastProviderErrorKind: this.lastProviderErrorKind };
   }
 
   summary(): RunAccountingSummary {

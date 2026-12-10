@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ModelSwapResult } from './ModelSwapResult.js';
 import { RunExportActions } from './RunExportActions.js';
 
 type SplitValues = { optimization: number; heldOut: number };
@@ -109,6 +110,7 @@ export function OptimizationResult({ runId, scores }: { runId: string; scores?: 
         {prompt.kind === 'ready' && <pre className="selected-prompt">{prompt.text}</pre>}
         {copyFeedback && <p role="status" className="help">{copyFeedback}</p>}
       </section>
+      <ModelSwapResult runId={runId} />
       <RunExportActions runId={runId} />
     </>
   );

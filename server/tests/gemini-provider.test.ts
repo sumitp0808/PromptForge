@@ -184,6 +184,16 @@ it.each(['-1', 'Infinity', 'Tue, 10 Dec 2026 00:00:00 GMT', '9'.repeat(310)])(
     await expect(providerFor(response).generate(request)).rejects.toMatchObject({ retryAfterMs: undefined });
   });
 
+it.each([
+  { headers: undefined, retryAfterMs: 15_000 },
+  { headers: { 'Retry-After': '30' }, retryAfterMs: 30_000 },
+])('paces high-demand retries and prefers the provider hint', async ({ headers, retryAfterMs }) => {
+  const response = apiError(503, { message: 'This model is currently experiencing high demand.' }, headers);
+
+  await expect(providerFor(response).generate(request))
+    .rejects.toMatchObject({ kind: 'server_error', retryAfterMs });
+});
+
 it('maps a bare 429 and an HTML 502 by status alone', async () => {
   const bare = new Response(null, { status: 429 });
   const html = new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } });

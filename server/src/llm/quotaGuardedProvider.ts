@@ -1,5 +1,5 @@
 import { throwIfAborted } from './clock.js';
-import { isLlmError, LlmError } from './errors.js';
+import { isLlmError, LlmError, LlmErrorKind } from './errors.js';
 import type { QuotaLedger } from './quotaLedger.js';
 import type { ModelPrice } from './runAccounting.js';
 import type { CallOptions, LlmProvider, LlmRequest, LlmResponse } from './types.js';
@@ -39,7 +39,9 @@ export class QuotaGuardedProvider implements LlmProvider {
       finish?.({ usage: response.usage, complete: !response.usageIncomplete });
       return response;
     } catch (error) {
-      finish?.(isLlmError(error) ? error.vendorUsage : undefined);
+      const vendorError = isLlmError(error) ? error : undefined;
+      finish?.(vendorError?.vendorUsage,
+        vendorError && LlmErrorKind.includes(vendorError.kind) ? vendorError.kind : 'unknown');
       if (isLlmError(error) && error.kind === 'daily_quota_exhausted') {
         try {
           // A late response belongs to the day of its reservation.

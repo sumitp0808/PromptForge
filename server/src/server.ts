@@ -7,6 +7,8 @@ import { realClock } from './llm/clock.js';
 import { createLlmGateway } from './llm/llmGateway.js';
 import type { LlmGateway } from './llm/llmGateway.js';
 import { logger } from './logger.js';
+import { ModelSwapStore } from './runs/modelSwapStore.js';
+import { runModelSwap } from './runs/runModelSwap.js';
 import { runOptimizationWorker } from './runs/optimizationWorker.js';
 import { createWorkerOptimizationExecutor } from './runs/workerOptimizationExecutor.js';
 import { RunStore } from './runs/runStore.js';
@@ -18,6 +20,7 @@ const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN, OPTIMIZATION_
 
 const suites = new EvalSuiteStore();
 const runs = new RunStore();
+const modelSwaps = new ModelSwapStore();
 let gateway: LlmGateway | undefined;
 const getGateway = () => gateway ??= createLlmGateway(config);
 const buildApp = (signal: AbortSignal) => createApp({
@@ -27,6 +30,15 @@ const buildApp = (signal: AbortSignal) => createApp({
   runStatus: {
     getById: (id) => runs.getById(id),
     getSuiteById: (id) => suites.getById(id),
+    getModelSwap: (id) => modelSwaps.getLatestCompleted(id),
+    startModelSwap: (id) => runModelSwap(id, config.SWAP_MODEL, {
+      runs, suites, createGateway: getGateway,
+      checks: {
+        claim: (identity) => modelSwaps.claim(identity, true),
+        complete: (comparison) => modelSwaps.complete(comparison),
+        fail: (identity, failure) => modelSwaps.fail(identity, failure),
+      },
+    }),
     clock: realClock,
     shutdown: signal,
   },

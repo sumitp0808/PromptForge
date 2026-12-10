@@ -365,6 +365,26 @@ it('compares the prompts and downloads the same versioned JSON export', async ()
   }
 });
 
+it('starts a model swap with one click and shows a negative held-out difference', async () => {
+  const fetcher = setup().mockResolvedValueOnce(Response.json(completed(0)))
+    .mockResolvedValueOnce(Response.json({ runId, selectedPrompt: 'Saved prompt' }))
+    .mockResolvedValueOnce(Response.json({
+      runId, originalModel: 'original', swapModel: 'swap', originalScore: 1, swapScore: 0.5, caseCount: 2, difference: -0.5,
+    }));
+  render(<App />);
+  const comparison = within(await screen.findByRole('region', { name: 'Model comparison' }));
+  await screen.findByText('Saved prompt');
+  expect(fetcher.mock.calls.every(([url]) => url !== api + '/model-swap')).toBe(true);
+
+  fireEvent.click(comparison.getByRole('button', { name: 'Compare models' }));
+  expect(await comparison.findByText('original (original)')).toBeTruthy();
+  expect(comparison.getByRole('row', { name: 'swap (swap) 50%' })).toBeTruthy();
+  expect(comparison.getByText('2 held-out cases · -50 percentage points')).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([url]) => url === api + '/model-swap')).toEqual([
+    [api + '/model-swap', expect.objectContaining({ method: 'POST', body: '{}' })],
+  ]);
+});
+
 it.each([null, 0.00125])('shows reported vendor usage and accounts for unknown cost (%s)', async (estimatedCostUsd) => {
   setup().mockResolvedValueOnce(Response.json({
     ...snapshot('failed'), accounting: {

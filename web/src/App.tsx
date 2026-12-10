@@ -80,6 +80,7 @@ function SubmissionStatus({ submission }: { submission: Submission }) {
 }
 
 export function App() {
+  const demo = document.documentElement.dataset.demo === 'true';
   const match = /^\/runs\/([^/]+)\/?$/.exec(window.location.pathname);
   let runId = match?.[1];
   if (runId) {
@@ -96,19 +97,30 @@ export function App() {
         <div className="shell brand">
           <span className="brand-mark" aria-hidden="true"><span /><span /></span>
           <span>PromptForge</span>
+          {demo && <span className="help">Demo · simulated model responses</span>}
         </div>
       </header>
-      {runId ? <RunStatusPage key={runId} runId={runId} /> : <RunSubmission />}
+      {runId ? <RunStatusPage key={runId} runId={runId} /> : <RunSubmission demo={demo} />}
     </>
   );
 }
 
-function RunSubmission() {
-  const [baselinePrompt, setBaselinePrompt] = useState('');
-  const [cases, setCases] = useState(() => [emptyCase(1), emptyCase(2)]);
+function initialCases(demo: boolean): CaseDraft[] {
+  return demo ? [
+    { ...emptyCase(1), input: 'I was charged twice for the same invoice.', expectedLabel: 'Billing' },
+    { ...emptyCase(2), input: 'I forgot my password and cannot sign in.', expectedLabel: 'Access' },
+    { ...emptyCase(3), input: 'Please send me this month’s invoice.', expectedLabel: 'Billing' },
+    { ...emptyCase(4), input: 'My sign-in link has stopped working.', expectedLabel: 'Access' },
+  ] : [emptyCase(1), emptyCase(2)];
+}
+
+function RunSubmission({ demo }: { demo: boolean }) {
+  const initialPrompt = demo ? 'Classify the support request. Return one label: Billing, Access, or Other.' : '';
+  const [baselinePrompt, setBaselinePrompt] = useState(initialPrompt);
+  const [cases, setCases] = useState(() => initialCases(demo));
   const [extractionErrors, setExtractionErrors] = useState(new Map<string, string>());
   const [submission, setSubmission] = useState<Submission>({ status: 'ready' });
-  const nextCase = useRef(3);
+  const nextCase = useRef(demo ? 5 : 3);
   const inFlight = useRef(false);
 
   const savedRun = 'runId' in submission ? submission.runId : undefined;
@@ -148,10 +160,10 @@ function RunSubmission() {
   }
 
   function newRun() {
-    setBaselinePrompt('');
-    setCases([emptyCase(1), emptyCase(2)]);
+    setBaselinePrompt(initialPrompt);
+    setCases(initialCases(demo));
     setExtractionErrors(new Map());
-    nextCase.current = 3;
+    nextCase.current = demo ? 5 : 3;
     setSubmission({ status: 'ready' });
   }
 

@@ -27,7 +27,7 @@ const envSchema = z.object({
     .transform((value) => value.split(',').map((model) => model.trim()))
     .pipe(z.array(z.string().min(1)))
     .readonly()
-    .prefault('gemini-3.8-flash,gemini-3.6-flash'),
+    .prefault('gemini-3.6-flash'),
   TARGET_RPM: envNumber.default(12),
   META_RPM: envNumber.default(4),
   TARGET_DAILY_GUARD: envNumber.default(450),

@@ -154,7 +154,9 @@ it('leaves the budget alone on swap and meta, including a meta fallback to the t
   await expect(gateway.generateSwap({ prompt: 'swap' }, opts)).resolves.toMatchObject({ model: 'swap' });
   await expect(gateway.generateMeta({ prompt: 'meta' }, opts)).resolves.toMatchObject({ model: 'target' });
   expect(reserve).not.toHaveBeenCalled();
-  expect(generate.mock.calls.map(([, options]) => options)).toEqual([{ signal }, { signal }, { signal }]);
+  const metaSignal = generate.mock.calls[1][1]?.signal;
+  expect(metaSignal).toBeInstanceOf(AbortSignal);
+  expect(generate.mock.calls.map(([, options]) => options)).toEqual([{ signal }, { signal: metaSignal }, { signal: metaSignal }]);
 
   await expect(gateway.generateTarget({ prompt: 'target' }, opts)).resolves.toMatchObject({ text: 'target reply' });
   expect(reserve).toHaveBeenCalledOnce();
