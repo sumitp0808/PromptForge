@@ -1,10 +1,15 @@
 import { throwIfAborted } from './clock.js';
 import { isLlmError, LlmError } from './errors.js';
 import type { QuotaLedger } from './quotaLedger.js';
+import type { ModelPrice } from './runAccounting.js';
 import type { CallOptions, LlmProvider, LlmRequest, LlmResponse } from './types.js';
 
 export class QuotaGuardedProvider implements LlmProvider {
-  constructor(private readonly inner: LlmProvider, private readonly ledger: QuotaLedger) {}
+  constructor(
+    private readonly inner: LlmProvider,
+    private readonly ledger: QuotaLedger,
+    private readonly prices: ReadonlyMap<string, ModelPrice> = new Map(),
+  ) {}
 
   get name(): string {
     return this.inner.name;
@@ -28,9 +33,13 @@ export class QuotaGuardedProvider implements LlmProvider {
       throw error;
     }
 
+    const finish = opts?.accounting?.beginAttempt(this.prices.get(req.model));
     try {
-      return await this.inner.generate(req, opts);
+      const response = await this.inner.generate(req, opts);
+      finish?.({ usage: response.usage, complete: !response.usageIncomplete });
+      return response;
     } catch (error) {
+      finish?.(isLlmError(error) ? error.vendorUsage : undefined);
       if (isLlmError(error) && error.kind === 'daily_quota_exhausted') {
         try {
           // A late response belongs to the day of its reservation.

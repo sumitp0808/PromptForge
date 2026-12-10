@@ -1,4 +1,5 @@
 import express from 'express';
+import type { LlmGateway } from './llm/llmGateway.js';
 import { createEvalSuiteRouter } from './eval/evalSuiteRoutes.js';
 import type { EvalSuiteStore } from './eval/evalSuiteStore.js';
 import { createRunRouter } from './runs/runRoutes.js';
@@ -9,15 +10,16 @@ import type { RunStatusRouteDependencies } from './runs/runStatusRoutes.js';
 type AppOptions = {
   checkDb: () => Promise<boolean>;
   createEvalSuite?: EvalSuiteStore['create'];
+  suggestionGateway?: Pick<LlmGateway, 'generateMeta'>;
   runs?: RunRouteDependencies;
   runStatus?: RunStatusRouteDependencies;
 };
 
-export function createApp({ checkDb, createEvalSuite, runs, runStatus }: AppOptions) {
+export function createApp({ checkDb, createEvalSuite, suggestionGateway, runs, runStatus }: AppOptions) {
   const app = express();
   if (runStatus) app.use(createRunStatusRouter(runStatus));
   // These routers handle their own JSON parse failures.
-  if (createEvalSuite) app.use(createEvalSuiteRouter(createEvalSuite));
+  if (createEvalSuite || suggestionGateway) app.use(createEvalSuiteRouter(createEvalSuite, suggestionGateway));
   if (runs) app.use(createRunRouter(runs));
   app.use(express.json());
 

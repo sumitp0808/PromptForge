@@ -86,8 +86,10 @@ export function createWorkerOptimizationExecutor({
           if (run) monitor = maintainLease(deadline);
           return run;
         },
-        completeOptimization: (id, summary) => writeTerminal(() => runs.completeOptimization(id, summary, token)),
-        failOptimization: (id, code, failure) => writeTerminal(() => runs.failOptimization(id, code, failure, token)),
+        completeOptimization: (id, summary, _token, accounting) =>
+          writeTerminal(() => runs.completeOptimization(id, summary, token, accounting)),
+        failOptimization: (id, code, failure, _token, accounting) =>
+          writeTerminal(() => runs.failOptimization(id, code, failure, token, accounting)),
       }, seed, maxRounds, { signal: ownership.signal });
     } finally {
       heartbeat.abort();

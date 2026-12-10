@@ -5,6 +5,7 @@ import { connect, disconnect, ping } from './db/connection.js';
 import { EvalSuiteStore } from './eval/evalSuiteStore.js';
 import { realClock } from './llm/clock.js';
 import { createLlmGateway } from './llm/llmGateway.js';
+import type { LlmGateway } from './llm/llmGateway.js';
 import { logger } from './logger.js';
 import { runOptimizationWorker } from './runs/optimizationWorker.js';
 import { createWorkerOptimizationExecutor } from './runs/workerOptimizationExecutor.js';
@@ -17,10 +18,18 @@ const { MONGODB_URI, PORT, TARGET_MODEL, MAX_TARGET_CALLS_PER_RUN, OPTIMIZATION_
 
 const suites = new EvalSuiteStore();
 const runs = new RunStore();
+let gateway: LlmGateway | undefined;
+const getGateway = () => gateway ??= createLlmGateway(config);
 const buildApp = (signal: AbortSignal) => createApp({
   checkDb: ping,
   createEvalSuite: (suite) => suites.create(suite),
-  runStatus: { getById: (id) => runs.getById(id), clock: realClock, shutdown: signal },
+  suggestionGateway: { generateMeta: (request, options) => getGateway().generateMeta(request, options) },
+  runStatus: {
+    getById: (id) => runs.getById(id),
+    getSuiteById: (id) => suites.getById(id),
+    clock: realClock,
+    shutdown: signal,
+  },
   runs: {
     getSuiteById: (id) => suites.getById(id),
     createRun: (input) => runs.create(input),
@@ -58,7 +67,7 @@ try {
       });
     }),
     prepareWorker: () => {
-      const gateway = createLlmGateway(config);
+      const gateway = getGateway();
       const execute = createWorkerOptimizationExecutor({
         gateway, runs, getSuiteById: (id) => suites.getById(id), clock: realClock,
       });

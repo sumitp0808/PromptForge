@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { z } from 'zod';
+import type { EvalSuiteStore } from '../eval/evalSuiteStore.js';
 import type { Clock } from '../llm/clock.js';
 import type { RunRecord, RunStore } from './runStore.js';
 
 export type RunStatusRouteDependencies = {
   getById: RunStore['getById'];
+  getSuiteById?: EvalSuiteStore['getById'];
   clock: Pick<Clock, 'sleep'>;
   shutdown: AbortSignal;
 };
@@ -14,9 +16,25 @@ const idSchema = z.string().length(24).regex(/^[0-9a-f]+$/i);
 const invalidId = { error: 'Invalid run ID' };
 const notFound = { error: 'Run not found' };
 const unavailable = { error: 'Run persistence is unavailable' };
+const notReady = { error: 'Optimization result is not ready' };
 const streamError = JSON.stringify({ error: 'Run status stream unavailable' });
 const terminal = new Set<RunRecord['status']>(['baseline_completed', 'optimization_completed', 'failed']);
 const pollIntervalMs = 1000;
+
+function toAccounting(run: RunRecord) {
+  const usage = run.accounting;
+  if (!usage) return null;
+  return {
+    vendorAttempts: usage.vendorAttempts,
+    cacheHits: usage.cacheHits,
+    vendorTokens: {
+      inputTokens: usage.vendorTokens.inputTokens,
+      outputTokens: usage.vendorTokens.outputTokens,
+    },
+    attemptsWithoutCompleteUsage: usage.attemptsWithoutCompleteUsage,
+    estimatedCostUsd: usage.estimatedCostUsd,
+  };
+}
 
 function toRunStatus(run: RunRecord) {
   const { baselineSummary, optimizationSummary, optimizationFailure } = run;
@@ -44,6 +62,7 @@ function toRunStatus(run: RunRecord) {
       },
       heldOutDifference: optimizationSummary.heldOutDifference,
     },
+    accounting: toAccounting(run) ?? undefined,
     failureCode: run.failureCode,
     optimizationFailure: optimizationFailure && {
       phase: optimizationFailure.phase,
@@ -64,6 +83,79 @@ function readStatus({ getById }: RunStatusRouteDependencies): RequestHandler<{ r
       const run = await getById(id.data);
       if (run) response.json(toRunStatus(run));
       else response.status(404).json(notFound);
+    } catch {
+      response.status(503).json(unavailable);
+    }
+  };
+}
+
+function readResult({ getById }: RunStatusRouteDependencies): RequestHandler<{ runId: string }> {
+  return async (request, response) => {
+    const id = idSchema.safeParse(request.params.runId);
+    if (!id.success) {
+      response.status(400).json(invalidId);
+      return;
+    }
+
+    try {
+      const run = await getById(id.data);
+      if (!run) {
+        response.status(404).json(notFound);
+      } else if (run.status !== 'optimization_completed' || !run.optimizationSummary) {
+        response.status(409).json(notReady);
+      } else {
+        response.set('Cache-Control', 'no-store').json({ runId: run.id, selectedPrompt: run.optimizationSummary.selectedPrompt });
+      }
+    } catch {
+      response.status(503).json(unavailable);
+    }
+  };
+}
+
+function readExport({ getById, getSuiteById }: RunStatusRouteDependencies): RequestHandler<{ runId: string }> {
+  return async (request, response) => {
+    const id = idSchema.safeParse(request.params.runId);
+    if (!id.success) {
+      response.status(400).json(invalidId);
+      return;
+    }
+
+    try {
+      const run = await getById(id.data);
+      if (!run) {
+        response.status(404).json(notFound);
+        return;
+      }
+      const result = run.optimizationSummary;
+      if (run.status !== 'optimization_completed' || !result) {
+        response.status(409).json(notReady);
+        return;
+      }
+
+      const suite = await getSuiteById?.(run.suiteId);
+      response.set({
+        'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="promptforge-' + id.data + '.json"',
+      }).json({
+        schemaVersion: 1,
+        runId: run.id,
+        suiteId: run.suiteId,
+        suite: suite ? {
+          id: suite.id,
+          createdAt: suite.createdAt,
+          cases: suite.cases.map(({ id, input, kind, expected, provenance }) =>
+            ({ id, input, kind, expected, provenance: provenance ?? 'manual' })),
+        } : null,
+        splitMembership: result.splitMembership ?? null,
+        baselinePrompt: run.baselinePrompt ?? null,
+        selectedPrompt: result.selectedPrompt ?? null,
+        targetModel: run.targetModel ?? null,
+        seed: result.seed ?? null,
+        maxRounds: result.maxRounds ?? null,
+        maxTargetCalls: run.maxTargetCalls ?? null,
+        scores: toRunStatus(run).optimizationSummary,
+        accounting: toAccounting(run),
+      });
     } catch {
       response.status(503).json(unavailable);
     }
@@ -144,6 +236,8 @@ export function createRunStatusRouter(deps: RunStatusRouteDependencies) {
   const router = Router();
   router.get('/runs/:runId', readStatus(deps));
   router.get('/runs/:runId/events', streamStatus(deps));
+  router.get('/runs/:runId/result', readResult(deps));
+  router.get('/runs/:runId/export', readExport(deps));
   router.use(rejectInvalidPath);
   return router;
 }

@@ -1,5 +1,6 @@
 import { isLlmError, LlmError } from './errors.js';
 import type { LlmErrorKind } from './errors.js';
+import type { VendorUsage } from './runAccounting.js';
 import type { CallOptions, LlmProvider, LlmRequest, LlmResponse } from './types.js';
 
 export type GeminiProviderOptions = {
@@ -23,6 +24,18 @@ function array(value: unknown): unknown[] {
 
 function tokenCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function readUsage(payload: JsonObject | undefined): VendorUsage {
+  const metadata = object(payload?.usageMetadata);
+  const input = metadata?.promptTokenCount;
+  const output = metadata?.candidatesTokenCount;
+  const thoughts = metadata?.thoughtsTokenCount;
+  const isCount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  return {
+    usage: { inputTokens: tokenCount(input), outputTokens: tokenCount(output) + tokenCount(thoughts) },
+    complete: isCount(input) && isCount(output) && (thoughts === undefined || isCount(thoughts)),
+  };
 }
 
 function requestBody(req: LlmRequest) {
@@ -173,36 +186,35 @@ export class GeminiProvider implements LlmProvider {
 
     return this.failure(kind, message, {
       retryAfterMs: retryDelayMs(details, vendorMessage, response.headers),
+      vendorUsage: readUsage(payload),
     });
   }
 
   private parseResponse(model: string, payload: JsonObject | undefined): LlmResponse {
+    const vendorUsage = readUsage(payload);
     const blockReason = object(payload?.promptFeedback)?.blockReason;
     const candidate = object(array(payload?.candidates)[0]);
     const finishReason = typeof candidate?.finishReason === 'string' ? candidate.finishReason : 'unspecified';
     if ((typeof blockReason === 'string' && blockReason) || SAFETY_FINISH_REASONS.has(finishReason)) {
-      throw this.failure('safety_blocked', 'Gemini blocked the prompt or response');
+      throw this.failure('safety_blocked', 'Gemini blocked the prompt or response', { vendorUsage });
     }
 
     const text = array(object(candidate?.content)?.parts).map((part) => {
       const value = object(part)?.text;
       return typeof value === 'string' ? value : '';
     }).join('');
-    if (!text) throw this.failure('unknown', `Gemini returned no text (finishReason: ${finishReason})`);
+    if (!text) throw this.failure('unknown', `Gemini returned no text (finishReason: ${finishReason})`, { vendorUsage });
 
-    const usage = object(payload?.usageMetadata);
     return {
       text,
       model,
-      usage: {
-        inputTokens: tokenCount(usage?.promptTokenCount),
-        outputTokens: tokenCount(usage?.candidatesTokenCount) + tokenCount(usage?.thoughtsTokenCount),
-      },
+      usage: vendorUsage.usage,
+      ...(vendorUsage.complete ? {} : { usageIncomplete: true as const }),
     };
   }
 
   private failure(kind: LlmErrorKind, message: string,
-    options?: { retryAfterMs?: number; cause?: unknown }): LlmError {
+    options?: { retryAfterMs?: number; cause?: unknown; vendorUsage?: VendorUsage }): LlmError {
     const redacted = this.apiKey ? message.replaceAll(this.apiKey, '[redacted]') : message;
     return new LlmError(kind, this.apiKey && redacted.includes(this.apiKey) ? '' : redacted, options);
   }

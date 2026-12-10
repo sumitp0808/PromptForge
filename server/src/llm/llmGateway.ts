@@ -15,7 +15,7 @@ import type { CallOptions, LlmProvider, LlmRequest, LlmResponse } from './types.
 
 export type LlmGatewayConfig = Pick<Config,
   'GEMINI_API_KEY' | 'TARGET_MODEL' | 'SWAP_MODEL' | 'META_MODELS' |
-  'TARGET_RPM' | 'META_RPM' | 'TARGET_DAILY_GUARD' | 'META_DAILY_GUARD'>;
+  'TARGET_RPM' | 'META_RPM' | 'TARGET_DAILY_GUARD' | 'META_DAILY_GUARD' | 'LLM_PRICING_USD_JSON'>;
 
 export type LlmGatewayOptions = {
   provider?: LlmProvider;
@@ -56,7 +56,8 @@ export function createLlmGateway(config: LlmGatewayConfig, options: LlmGatewayOp
 
   const ledger = new QuotaLedger(options.quotaStore ?? new MongoQuotaStore(), dailyLimitsFromConfig(config),
     options.wallNow);
-  const resilient = new ResilientProvider(new QuotaGuardedProvider(provider, ledger), {
+  const prices = new Map(Object.entries(config.LLM_PRICING_USD_JSON ?? {}));
+  const resilient = new ResilientProvider(new QuotaGuardedProvider(provider, ledger, prices), {
     rpmByModel: Object.fromEntries(rpm),
     clock: options.clock,
     random: options.random,

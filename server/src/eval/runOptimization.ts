@@ -5,7 +5,7 @@ import { runEval } from './runEval.js';
 import { runOptimizationRound } from './runOptimizationRound.js';
 import type { OptimizationRoundResult } from './runOptimizationRound.js';
 import { splitEvalSuite } from './splitEvalSuite.js';
-import type { EvalResult, EvalSuite, OptimizationPhase } from './types.js';
+import type { EvalResult, EvalSuite, OptimizationPhase, SplitMembership } from './types.js';
 
 type SplitResults = { optimization: EvalResult; heldOut: EvalResult };
 
@@ -15,6 +15,7 @@ export type OptimizationResult = {
   baseline: SplitResults;
   winner: SplitResults;
   heldOutDifference: number;
+  splitMembership: SplitMembership;
 };
 
 export async function runOptimization(
@@ -64,5 +65,9 @@ export async function runOptimization(
     baseline: { optimization: baselineOptimization, heldOut: baselineHeldOut },
     winner: { optimization: winnerOptimization, heldOut: winnerHeldOut },
     heldOutDifference: winnerHeldOut.score - baselineHeldOut.score,
+    splitMembership: {
+      optimization: optimization.cases.map(({ id }) => id),
+      heldOut: heldOut.cases.map(({ id }) => id),
+    },
   };
 }

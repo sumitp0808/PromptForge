@@ -69,7 +69,7 @@ it('uses the default endpoint and omits absent system and generation settings', 
   const provider = new GeminiProvider({ apiKey, fetch: fetcher });
 
   await expect(provider.generate({ ...request, responseFormat: 'text' })).resolves.toEqual({
-    text: 'hello', model: request.model, usage: { inputTokens: 0, outputTokens: 0 },
+    text: 'hello', model: request.model, usage: { inputTokens: 0, outputTokens: 0 }, usageIncomplete: true,
   });
 
   const [url, init] = fetcher.mock.calls[0];

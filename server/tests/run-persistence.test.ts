@@ -47,11 +47,32 @@ describe('EvalSuiteStore', () => {
     expect(insert).toHaveBeenCalledOnce();
     expect(saved.id).toMatch(/^[0-9a-f]{24}$/);
     expect(saved.createdAt).toBeInstanceOf(Date);
-    expect(saved.cases).toStrictEqual(suite.cases);
+    expect(saved.cases).toStrictEqual(suite.cases.map((item) => ({ ...item, provenance: 'manual' })));
 
     const loaded = await store.getById(saved.id);
     expect(loaded).toStrictEqual(saved);
     expect(Object.getPrototypeOf(loaded)).toBe(Object.prototype);
+  });
+
+  it('persists edited suggestions and loads pre-provenance cases as manual', async () => {
+    const { insert, find } = stubCollection('EvalSuiteSnapshot');
+    const store = new EvalSuiteStore();
+    const suggested: EvalCase = {
+      id: 'accepted', input: 'Edited input', kind: 'extraction', expected: { items: [null, {}] }, provenance: 'suggested',
+    };
+    const saved = await store.create({ cases: [...suite.cases, suggested] });
+    expect(insert.mock.calls[0][0].cases).toMatchObject([
+      { provenance: 'manual' }, { provenance: 'manual' }, { provenance: 'suggested' },
+    ]);
+    expect((await store.getById(saved.id))?.cases.at(-1)).toEqual(suggested);
+
+    find.mockResolvedValueOnce({
+      _id: new mongoose.Types.ObjectId(saved.id), createdAt: saved.createdAt,
+      cases: [{ id: 'legacy', input: 'Old case', kind: 'classification', expectedJson: '"YES"' }],
+    });
+    expect((await store.getById(saved.id))?.cases[0]).toEqual({
+      id: 'legacy', input: 'Old case', kind: 'classification', expected: 'YES', provenance: 'manual',
+    });
   });
 
   it('creates a separate snapshot for a revision and leaves the original intact', async () => {
@@ -62,7 +83,7 @@ describe('EvalSuiteStore', () => {
 
     const revised = await store.create({ cases });
     expect(revised.id).not.toBe(original.id);
-    expect(revised.cases).toStrictEqual(cases);
+    expect(revised.cases).toStrictEqual(cases.map((item) => ({ ...item, provenance: 'manual' })));
     await expect(store.getById(original.id)).resolves.toStrictEqual(original);
   });
 

@@ -58,9 +58,11 @@ export async function runOptimizationCli(args: readonly string[], deps: Optimiza
     outcome = await deps.runJob(runId, {
       gateway,
       claimOptimization: (id) => runs.claimOptimization(id),
-      completeOptimization: (id, summary) => runs.completeOptimization(id, summary),
-      failOptimization: async (id, code, failure) => {
-        const failed = await runs.failOptimization(id, code, failure);
+      completeOptimization: (id, summary, _token, accounting) => runs.completeOptimization(id, summary, undefined, accounting),
+      failOptimization: async (id, code, failure, token, accounting) => {
+        const failed = accounting === undefined
+          ? await runs.failOptimization(id, code, failure)
+          : await runs.failOptimization(id, code, failure, token, accounting);
         failurePhase = failed?.optimizationFailure?.phase;
         return failed;
       },

@@ -130,7 +130,8 @@ it('renews throughout graceful shutdown and stops renewing after the job complet
   expect(findNextJob).toHaveBeenCalledOnce();
   expect(generateTarget).toHaveBeenCalledTimes(2);
   expect(runs.claimWorkerOptimization).toHaveBeenCalledExactlyOnceWith(runId, token, leaseMs);
-  expect(runs.completeOptimization).toHaveBeenCalledExactlyOnceWith(runId, expect.objectContaining({ seed: 'saved-seed' }), token);
+  expect(runs.completeOptimization).toHaveBeenCalledExactlyOnceWith(runId, expect.objectContaining({ seed: 'saved-seed' }), token,
+    expect.objectContaining({ vendorAttempts: 0 }));
   clock.advance(leaseMs);
   expect(runs.renewWorkerOptimization).toHaveBeenCalledTimes(4);
 });
@@ -142,7 +143,7 @@ it('uses the current token for an ordinary terminal failure and stops the heartb
 
   await expect(execute(runId, 'seed', 0)).rejects.toBe(error);
   expect(runs.failOptimization).toHaveBeenCalledExactlyOnceWith(
-    runId, 'evaluation_failed', { phase: 'baseline_scoring', errorKind: 'bad_request' }, token,
+    runId, 'evaluation_failed', { phase: 'baseline_scoring', errorKind: 'bad_request' }, token, expect.objectContaining({ vendorAttempts: 0 }),
   );
   expect(runs.completeOptimization).not.toHaveBeenCalled();
   clock.advance(leaseMs);

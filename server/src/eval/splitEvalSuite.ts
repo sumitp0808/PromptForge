@@ -3,12 +3,13 @@ import type { EvalSuite } from './types.js';
 
 export function splitEvalSuite(suite: EvalSuite, seed: string | number): { optimization: EvalSuite; heldOut: EvalSuite } {
   const { cases } = suite;
-  if (cases.length < 2) throw new Error('An eval split requires at least two cases.');
+  const manualIds = cases.filter(({ provenance }) => provenance !== 'suggested').map(({ id }) => id);
+  if (manualIds.length < 2) throw new Error('An eval split requires at least two manual cases.');
 
   const ids = new Set(cases.map(({ id }) => id));
   if (ids.size !== cases.length) throw new Error('An eval split requires unique case IDs.');
 
-  const ranked = [...ids].map((id) => ({
+  const ranked = manualIds.map((id) => ({
     id,
     rank: createHash('sha256').update(JSON.stringify([typeof seed, String(seed), id])).digest(),
   }));
@@ -18,7 +19,7 @@ export function splitEvalSuite(suite: EvalSuite, seed: string | number): { optim
     return a.id < b.id ? -1 : 1;
   });
 
-  const heldOutCount = Math.max(1, Math.round(cases.length / 3));
+  const heldOutCount = Math.max(1, Math.round(manualIds.length / 3));
   const heldOutIds = new Set(ranked.slice(0, heldOutCount).map(({ id }) => id));
 
   return {

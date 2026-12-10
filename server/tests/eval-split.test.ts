@@ -68,7 +68,7 @@ it.each([
 });
 
 it.each([0, 1])('rejects a suite with %i cases', (count) => {
-  expect(() => splitEvalSuite(makeSuite(count), 'seed-a')).toThrow(/at least two cases/i);
+  expect(() => splitEvalSuite(makeSuite(count), 'seed-a')).toThrow(/at least two manual cases/i);
 });
 
 it('rejects duplicate IDs even if the case inputs differ', () => {

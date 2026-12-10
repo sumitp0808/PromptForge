@@ -1,7 +1,8 @@
 import mongoose, { Schema } from 'mongoose';
 import { optimizationPhases } from '../eval/types.js';
-import type { OptimizationPhase } from '../eval/types.js';
+import type { OptimizationPhase, SplitMembership } from '../eval/types.js';
 import { LlmErrorKind } from '../llm/errors.js';
+import type { RunAccountingSummary } from '../llm/runAccounting.js';
 import type { LlmUsage } from '../llm/types.js';
 import type { QueuedOptimizationJob } from './optimizationWorker.js';
 
@@ -29,6 +30,8 @@ type SplitScores = { optimization: number; heldOut: number };
 export type OptimizationSummary = {
   selectedPrompt: string;
   seed: string | number;
+  maxRounds?: number;
+  splitMembership?: SplitMembership;
   roundScores: number[];
   baseline: SplitScores;
   winner: SplitScores;
@@ -48,6 +51,7 @@ export type RunRecord = CreateRun & {
   optimizationFailure?: OptimizationFailure;
   optimizationQueue?: OptimizationQueueEntry;
   failureCode?: RunFailureCode;
+  accounting?: RunAccountingSummary;
 };
 
 type WorkerLease = { token: string; expiresAt: Date };
@@ -78,9 +82,27 @@ const splitScoresSchema = new Schema<SplitScores>({
   heldOut: { type: Number, min: 0, max: 1, required: true },
 }, { _id: false, id: false });
 
+const membershipSchema = new Schema<SplitMembership>({
+  optimization: { type: [String], required: true },
+  heldOut: { type: [String], required: true },
+}, { _id: false, id: false });
+
+const accountingSchema = new Schema<RunAccountingSummary>({
+  vendorAttempts: { type: Number, required: true, min: 0 },
+  cacheHits: { type: Number, required: true, min: 0 },
+  vendorTokens: {
+    inputTokens: { type: Number, required: true, min: 0 },
+    outputTokens: { type: Number, required: true, min: 0 },
+  },
+  attemptsWithoutCompleteUsage: { type: Number, required: true, min: 0 },
+  estimatedCostUsd: { type: Number, min: 0 },
+}, { _id: false, id: false });
+
 const optimizationSchema = new Schema<OptimizationSummary>({
   selectedPrompt: { type: String, required: true },
   seed: { type: Schema.Types.Mixed, required: true },
+  maxRounds: { type: Number, min: 0, max: 4, validate: Number.isInteger },
+  splitMembership: membershipSchema,
   roundScores: { type: [Number], required: true },
   baseline: { type: splitScoresSchema, required: true },
   winner: { type: splitScoresSchema, required: true },
@@ -119,6 +141,7 @@ const runSchema = new Schema<StoredRun>({
   status: { type: String, enum: runStatuses, required: true },
   baselineSummary: baselineSchema,
   optimizationSummary: optimizationSchema,
+  accounting: accountingSchema,
   optimizationFailure: optimizationFailureSchema,
   optimizationQueue: optimizationQueueSchema,
   workerLease: workerLeaseSchema,
@@ -149,10 +172,15 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
     };
   }
   if (doc.optimizationSummary) {
-    const { selectedPrompt, seed, roundScores, baseline, winner, splitSizes, heldOutDifference } = doc.optimizationSummary;
+    const { selectedPrompt, seed, maxRounds, splitMembership, roundScores, baseline, winner, splitSizes, heldOutDifference } =
+      doc.optimizationSummary;
     record.optimizationSummary = {
       selectedPrompt,
       seed,
+      ...(maxRounds !== undefined && { maxRounds }),
+      ...(splitMembership && { splitMembership: {
+        optimization: [...splitMembership.optimization], heldOut: [...splitMembership.heldOut],
+      } }),
       roundScores: [...roundScores],
       baseline: { optimization: baseline.optimization, heldOut: baseline.heldOut },
       winner: { optimization: winner.optimization, heldOut: winner.heldOut },
@@ -169,6 +197,13 @@ function toRecord(doc: StoredRun & { _id: mongoose.Types.ObjectId }): RunRecord 
     record.optimizationQueue = { seed, maxRounds, enqueuedAt };
   }
   if (doc.failureCode) record.failureCode = doc.failureCode;
+  if (doc.accounting) {
+    const { vendorAttempts, cacheHits, vendorTokens, attemptsWithoutCompleteUsage, estimatedCostUsd } = doc.accounting;
+    record.accounting = {
+      vendorAttempts, cacheHits, attemptsWithoutCompleteUsage, estimatedCostUsd: estimatedCostUsd ?? null,
+      vendorTokens: { inputTokens: vendorTokens.inputTokens, outputTokens: vendorTokens.outputTokens },
+    };
+  }
   return record;
 }
 
@@ -233,12 +268,12 @@ export class RunStore {
     return this.transition(id, 'queued', { status: 'baseline_running' });
   }
 
-  completeBaseline(id: string, baselineSummary: BaselineSummary): Promise<RunRecord | undefined> {
-    return this.transition(id, 'baseline_running', { status: 'baseline_completed', baselineSummary });
+  completeBaseline(id: string, baselineSummary: BaselineSummary, accounting?: RunAccountingSummary): Promise<RunRecord | undefined> {
+    return this.transition(id, 'baseline_running', { status: 'baseline_completed', baselineSummary, accounting });
   }
 
-  failBaseline(id: string, failureCode: RunFailureCode): Promise<RunRecord | undefined> {
-    return this.transition(id, 'baseline_running', { status: 'failed', failureCode });
+  failBaseline(id: string, failureCode: RunFailureCode, accounting?: RunAccountingSummary): Promise<RunRecord | undefined> {
+    return this.transition(id, 'baseline_running', { status: 'failed', failureCode, accounting });
   }
 
   claimOptimization(id: string): Promise<RunRecord | undefined> {
@@ -283,15 +318,17 @@ export class RunStore {
     ).exec();
   }
 
-  completeOptimization(id: string, optimizationSummary: OptimizationSummary, token?: string): Promise<RunRecord | undefined> {
-    return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary }, token);
+  completeOptimization(
+    id: string, optimizationSummary: OptimizationSummary, token?: string, accounting?: RunAccountingSummary,
+  ): Promise<RunRecord | undefined> {
+    return this.transition(id, 'optimization_running', { status: 'optimization_completed', optimizationSummary, accounting }, token);
   }
 
   failOptimization(
-    id: string, failureCode: RunFailureCode, failure?: OptimizationFailure, token?: string,
+    id: string, failureCode: RunFailureCode, failure?: OptimizationFailure, token?: string, accounting?: RunAccountingSummary,
   ): Promise<RunRecord | undefined> {
     return this.transition(id, 'optimization_running', {
-      status: 'failed', failureCode,
+      status: 'failed', failureCode, accounting,
       ...(failure && { optimizationFailure: { phase: failure.phase, errorKind: failure.errorKind } }),
     }, token);
   }
@@ -299,7 +336,7 @@ export class RunStore {
   private async transition(
     id: string,
     from: 'queued' | 'baseline_running' | 'optimization_running',
-    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'optimizationFailure' | 'failureCode'>,
+    changes: Pick<StoredRun, 'status' | 'baselineSummary' | 'optimizationSummary' | 'optimizationFailure' | 'failureCode' | 'accounting'>,
     token?: string,
   ): Promise<RunRecord | undefined> {
     if (!mongoose.isObjectIdOrHexString(id)) return undefined;

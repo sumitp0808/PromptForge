@@ -4,7 +4,7 @@ import type { EvalCase, EvalSuite } from './types.js';
 
 export type EvalSuiteSnapshot = EvalSuite & { readonly id: string; readonly createdAt: Date };
 
-type StoredCase = Pick<EvalCase, 'id' | 'input' | 'kind'> & { expectedJson: string };
+type StoredCase = Pick<EvalCase, 'id' | 'input' | 'kind' | 'provenance'> & { expectedJson: string };
 type StoredSuite = { cases: StoredCase[]; createdAt: Date };
 
 const caseSchema = new Schema<StoredCase>({
@@ -12,6 +12,7 @@ const caseSchema = new Schema<StoredCase>({
   input: String,
   kind: { type: String, required: true, enum: ['classification', 'extraction'] },
   expectedJson: { type: String, required: true },
+  provenance: { type: String, enum: ['manual', 'suggested'], default: 'manual' },
 }, { _id: false, id: false });
 
 const suiteSchema = new Schema<StoredSuite>({
@@ -45,11 +46,17 @@ function encodeCases(suite: EvalSuite): StoredCase[] {
     throw new Error('Eval suite must contain at least one case.');
   }
 
+  if (suite.cases.some(({ provenance }) => provenance === 'suggested')
+    && suite.cases.filter(({ provenance }) => provenance !== 'suggested').length < 2) {
+    throw new Error('A suite with suggestions requires at least two manual cases.');
+  }
+
   const ids = new Set<string>();
-  return suite.cases.map(({ id, input, kind, expected }) => {
+  return suite.cases.map(({ id, input, kind, expected, provenance = 'manual' }) => {
     if (typeof id !== 'string' || typeof input !== 'string') throw new Error('Case ID and input must be strings.');
     if (ids.has(id)) throw new Error('Duplicate eval case ID ' + JSON.stringify(id) + '.');
     ids.add(id);
+    if (provenance !== 'manual' && provenance !== 'suggested') throw new Error('Unknown eval case provenance.');
 
     switch (kind) {
       case 'classification':
@@ -67,16 +74,16 @@ function encodeCases(suite: EvalSuite): StoredCase[] {
     }
 
     // Encoding as JSON preserves nested keys and empty objects through Mongoose and BSON.
-    return { id, input, kind, expectedJson: JSON.stringify(expected) };
+    return { id, input, kind, provenance, expectedJson: JSON.stringify(expected) };
   });
 }
 
 function toSnapshot(doc: StoredSuite & { _id: mongoose.Types.ObjectId }): EvalSuiteSnapshot {
-  const cases = doc.cases.map(({ id, input, kind, expectedJson }): EvalCase => {
+  const cases = doc.cases.map(({ id, input, kind, expectedJson, provenance = 'manual' }): EvalCase => {
     const expected: unknown = JSON.parse(expectedJson);
     return kind === 'classification'
-      ? { id, input, kind, expected: expected as string }
-      : { id, input, kind, expected: expected as JsonObject };
+      ? { id, input, kind, provenance, expected: expected as string }
+      : { id, input, kind, provenance, expected: expected as JsonObject };
   });
   return { id: doc._id.toHexString(), createdAt: doc.createdAt, cases };
 }

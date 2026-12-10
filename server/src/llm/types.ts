@@ -1,4 +1,5 @@
 import type { AttemptBudget } from './attemptBudget.js';
+import type { RunAccounting } from './runAccounting.js';
 
 export type LlmRequest = {
   model: string;
@@ -19,11 +20,13 @@ export type LlmResponse = {
   text: string;
   model: string;
   usage: LlmUsage;
+  usageIncomplete?: true;
 };
 
 export type CallOptions = {
   signal?: AbortSignal;
   targetAttemptBudget?: AttemptBudget;
+  accounting?: RunAccounting;
 };
 
 export interface LlmProvider {

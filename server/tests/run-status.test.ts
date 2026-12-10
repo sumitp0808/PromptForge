@@ -136,6 +136,7 @@ it('uses the same allowlisted response for GET and the immediate terminal SSE ev
 it.each([
   { path: statusPath, label: 'JSON' },
   { path: eventsPath, label: 'SSE' },
+  { path: statusPath + '/result', label: 'result' },
 ])('returns generic HTTP errors before the $label response starts', async ({ path }) => {
   const { app, getById, sleep } = setup();
   for (const invalid of ['short', 'z'.repeat(24), runId + '%0A', '%ZZ']) {
@@ -273,4 +274,42 @@ it.each(['signal', 'worker failure'] as const)('closes SSE during %s shutdown ev
   await Promise.resolve();
   clock.advance(1000);
   expect(getById).toHaveBeenCalledTimes(2);
+});
+
+
+it('returns only the selected prompt and run ID for a completed optimization', async () => {
+  const selectedPrompt = '  Use the evaluation labels.\nReturn only the label.\n';
+  const { app, getById } = setup({
+    ...queued,
+    status: 'optimization_completed',
+    optimizationSummary: {
+      selectedPrompt, seed: secret, roundScores: [0.75],
+      baseline: { optimization: 0.5, heldOut: 1 }, winner: { optimization: 0.75, heldOut: 0 },
+      splitSizes: { optimization: 2, heldOut: 1 }, heldOutDifference: -1,
+    },
+  });
+
+  const result = await request(app).get(statusPath + '/result').expect(200);
+  expect(result.body).toEqual({ runId, selectedPrompt });
+  expect(getById).toHaveBeenCalledExactlyOnceWith(runId);
+
+  const status = await request(app).get(statusPath).expect(200);
+  expect(status.body.optimizationSummary).not.toHaveProperty('selectedPrompt');
+  const events = await request(app).get(eventsPath).expect(200);
+  expect(events.text).toBe('event: status\ndata: ' + JSON.stringify(status.body) + '\n\n');
+});
+
+it.each(['queued', 'baseline_running', 'baseline_completed', 'optimization_running', 'failed'] as const)(
+  'reports that the optimization result is unavailable for a %s run',
+  async (status) => {
+    const { app } = setup({ ...queued, status });
+    const response = await request(app).get(statusPath + '/result').expect(409);
+    expect(response.body).toEqual({ error: 'Optimization result is not ready' });
+  },
+);
+
+it('reports that a completed run without an optimization summary has no ready result', async () => {
+  const { app } = setup({ ...queued, status: 'optimization_completed' });
+  const response = await request(app).get(statusPath + '/result').expect(409);
+  expect(response.body).toEqual({ error: 'Optimization result is not ready' });
 });

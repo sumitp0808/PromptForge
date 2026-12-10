@@ -22,7 +22,10 @@ export class CachedProvider implements LlmProvider {
     }
 
     throwIfAborted(signal);
-    if (cached) return cached;
+    if (cached) {
+      opts?.accounting?.recordCacheHit();
+      return cached;
+    }
 
     const response = await this.inner.generate(req, opts);
     try {

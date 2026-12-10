@@ -1,3 +1,5 @@
+import type { VendorUsage } from './runAccounting.js';
+
 export const LlmErrorKind = Object.freeze([
   'rate_limited',          // Per-minute limit. Retry after a wait.
   'daily_quota_exhausted', // Per-day limit. Retrying is pointless.
@@ -24,13 +26,15 @@ export class LlmError extends Error {
   readonly retryable: boolean;
   // Applies to rate_limited errors.
   readonly retryAfterMs?: number;
+  readonly vendorUsage?: VendorUsage;
 
-  constructor(kind: LlmErrorKind, message: string, options?: { retryAfterMs?: number; cause?: unknown }) {
+  constructor(kind: LlmErrorKind, message: string, options?: { retryAfterMs?: number; cause?: unknown; vendorUsage?: VendorUsage }) {
     super(message, options);
     this.name = 'LlmError';
     this.kind = kind;
     this.retryable = RETRYABLE_KINDS[kind] === true;
     this.retryAfterMs = options?.retryAfterMs;
+    this.vendorUsage = options?.vendorUsage;
   }
 }
 

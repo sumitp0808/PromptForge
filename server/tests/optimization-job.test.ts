@@ -79,7 +79,11 @@ it('uses the saved inputs and one fresh budget, then persists only the compact o
 
   const result = await runOptimizationJob(runId, deps, seed, 1, opts);
   const summary = {
-    selectedPrompt, seed, roundScores: [0.5],
+    selectedPrompt, seed, maxRounds: 1, roundScores: [0.5],
+    splitMembership: {
+      optimization: split.optimization.cases.map(({ id }) => id),
+      heldOut: split.heldOut.cases.map(({ id }) => id),
+    },
     baseline: { optimization: 0, heldOut: 1 },
     winner: { optimization: 0.5, heldOut: 0 },
     splitSizes: { optimization: 2, heldOut: 1 },
@@ -115,6 +119,7 @@ it('uses the saved inputs and one fresh budget, then persists only the compact o
   if (Array.isArray(action)) throw new Error('Expected a conditional update document');
   const persisted = mongoose.mongo.BSON.deserialize(mongoose.mongo.BSON.serialize(action.$set ?? {}));
   expect(persisted.optimizationSummary).toEqual(summary);
+  expect(persisted.accounting).toMatchObject({ vendorAttempts: 7, cacheHits: 0, estimatedCostUsd: null });
   expect(await store.getById(runId)).toMatchObject({ status: 'optimization_completed', optimizationSummary: summary });
 });
 
@@ -221,6 +226,7 @@ it('propagates the original budget error and saves the held-out phase', async ()
   expect(update.mock.calls[1][1]).toMatchObject({ $set: { status: 'failed', failureCode: 'run_budget_exhausted' } });
   const failed = await store.getById(runId);
   expect(failed?.optimizationFailure).toEqual({ phase: 'held_out_comparison', errorKind: 'run_budget_exhausted' });
+  expect(failed?.accounting).toMatchObject({ vendorAttempts: provider.callCount, estimatedCostUsd: null });
   expect(failed).not.toHaveProperty('optimizationSummary');
 });
 

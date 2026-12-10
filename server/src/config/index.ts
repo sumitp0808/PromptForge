@@ -2,11 +2,24 @@ import { z } from 'zod';
 
 const envNumber = z.string().trim().min(1).pipe(z.coerce.number());
 
+const modelPrices = z.record(z.string().min(1), z.strictObject({
+  inputPerMillion: z.number().nonnegative(),
+  outputPerMillion: z.number().nonnegative(),
+}));
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: envNumber.pipe(z.number().int().min(1).max(65535)).default(4000),
   MONGODB_URI: z.string().trim().min(1),
   GEMINI_API_KEY: z.string().optional(),
+  LLM_PRICING_USD_JSON: z.string().transform((value, ctx) => {
+    try {
+      return JSON.parse(value) as unknown;
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'Must be JSON' });
+      return z.NEVER;
+    }
+  }).pipe(modelPrices).optional(),
   OPTIMIZATION_WORKER_ENABLED: z.enum(['true', 'false']).transform((value) => value === 'true').default(false),
   TARGET_MODEL: z.string().default('gemini-3.5-flash-lite'),
   SWAP_MODEL: z.string().default('gemini-3.1-flash-lite'),

@@ -5,6 +5,7 @@ import { AttemptBudget } from '../llm/attemptBudget.js';
 import { throwIfAborted } from '../llm/clock.js';
 import { isLlmError, LlmErrorKind } from '../llm/errors.js';
 import type { LlmGateway } from '../llm/llmGateway.js';
+import { RunAccounting } from '../llm/runAccounting.js';
 import type { CallOptions } from '../llm/types.js';
 import type { OptimizationSummary, RunFailureCode, RunRecord, RunStore } from './runStore.js';
 
@@ -28,6 +29,7 @@ export async function runOptimizationJob(
   const run = await deps.claimOptimization(runId);
   if (!run) return { status: 'not_claimed' };
 
+  const accounting = new RunAccounting();
   let failureCode: RunFailureCode = 'evaluation_failed';
   let phase: OptimizationPhase | undefined;
   let summary: OptimizationSummary;
@@ -46,14 +48,16 @@ export async function runOptimizationJob(
       generateMeta: deps.gateway.generateMeta.bind(deps.gateway),
     };
     const targetAttemptBudget = new AttemptBudget(run.maxTargetCalls);
-    const { prompt, rounds, baseline, winner, heldOutDifference } = await runOptimization(
-      suite, run.baselinePrompt, seed, gateway, { ...opts, targetAttemptBudget }, maxRounds,
+    const { prompt, rounds, baseline, winner, heldOutDifference, splitMembership } = await runOptimization(
+      suite, run.baselinePrompt, seed, gateway, { ...opts, targetAttemptBudget, accounting }, maxRounds,
       (currentPhase) => { phase = currentPhase; },
     );
     throwIfAborted(signal);
     summary = {
       selectedPrompt: prompt,
       seed,
+      maxRounds,
+      splitMembership,
       roundScores: rounds.map(({ result }) => result.score),
       baseline: { optimization: baseline.optimization.score, heldOut: baseline.heldOut.score },
       winner: { optimization: winner.optimization.score, heldOut: winner.heldOut.score },
@@ -65,13 +69,15 @@ export async function runOptimizationJob(
     if (errorKind === 'aborted' || errorKind === 'run_budget_exhausted') {
       failureCode = errorKind;
     }
-    const failed = await deps.failOptimization(run.id, failureCode, phase ? { phase, errorKind } : undefined);
+    const failed = await deps.failOptimization(
+      run.id, failureCode, phase ? { phase, errorKind } : undefined, undefined, accounting.summary(),
+    );
     if (!failed) throw new Error('Could not persist optimization failure for the claimed run.');
     throw error;
   }
 
   // A completion write error may have occurred after MongoDB committed the update.
-  const completed = await deps.completeOptimization(run.id, summary);
+  const completed = await deps.completeOptimization(run.id, summary, undefined, accounting.summary());
   if (!completed) throw new Error('Could not persist optimization completion for the claimed run.');
   return { status: 'optimization_completed', run: completed };
 }
